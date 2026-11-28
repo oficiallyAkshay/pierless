@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/status.test.sh — bin/status.sh: launchd loaded/not-loaded, the
-# GitHub-side status (via a gh stub), the deploy-log tail, and the last
-# refusal line pulled from the newest _diag/Runner_*.log fixture.
+# GitHub-side status (via a gh stub), the deploy-log tail, the markers,
+# and no claim about gate refusals (those reach only the job log).
 #
 # No associative arrays, no `set -u` (see tests/lib.sh — bash 3.2 on
 # macOS). Every scenario gets its own --runner-dir under a fresh tmpdir.
@@ -183,33 +183,14 @@ assert_contains "$STATUS_STDOUT" "no last-hooked-sha marker" "hooks: no marker s
 run_status HOME="$home_dir" PIERLESS_STATE_DIR="$sha_state" PIERLESS_REPO= -- --runner-dir "$home_dir/runner"
 assert_contains "$STATUS_STDOUT" "HEAD unknown" "hooks: marker present but no PIERLESS_REPO says HEAD unknown"
 
-# --- last refusal: newest Runner_*.log's last refusal line ---
+# --- no refusal section: the runner writes the gate's refusal line to the
+# job log on GitHub, never to a _diag log, so status claims nothing about it ---
 diag_runner_dir="$(new_tmpdir)/runner"
 mkdir -p "$diag_runner_dir/_diag"
-printf 'some noise\npierless gate: refused — old reason (workflow_ref=x)\n' > "$diag_runner_dir/_diag/Runner_20250101-000000-utc.log"
-sleep 1
-printf 'pierless gate: allowed x\npierless gate: refused — newest reason (workflow_ref=y)\n' > "$diag_runner_dir/_diag/Runner_20250102-000000-utc.log"
+printf 'pierless gate: refused — planted reason (workflow_ref=y)\n' > "$diag_runner_dir/_diag/Runner_20250102-000000-utc.log"
 run_status -- --runner-dir "$diag_runner_dir"
-assert_contains "$STATUS_STDOUT" "newest reason" "last refusal: reads the newest Runner_*.log"
-assert_not_contains "$STATUS_STDOUT" "old reason" "last refusal: does not read the older Runner_*.log"
-
-# --- last refusal: diag dir exists, no refusal lines in the newest log ---
-clean_diag_dir="$(new_tmpdir)/runner"
-mkdir -p "$clean_diag_dir/_diag"
-printf 'pierless gate: allowed x\n' > "$clean_diag_dir/_diag/Runner_20250101-000000-utc.log"
-run_status -- --runner-dir "$clean_diag_dir"
-assert_contains "$STATUS_STDOUT" "no refusal lines in" "last refusal: no matching lines says so"
-
-# --- last refusal: diag dir exists but has no Runner_*.log files at all ---
-no_logs_diag_dir="$(new_tmpdir)/runner"
-mkdir -p "$no_logs_diag_dir/_diag"
-run_status -- --runner-dir "$no_logs_diag_dir"
-assert_contains "$STATUS_STDOUT" "no Runner_*.log files in" "last refusal: no matching log files says so"
-
-# --- last refusal: no diag dir at all ---
-no_diag_dir="$(new_tmpdir)/runner"
-run_status -- --runner-dir "$no_diag_dir"
-assert_contains "$STATUS_STDOUT" "no diag dir at" "last refusal: missing _diag dir says so"
+assert_not_contains "$STATUS_STDOUT" "last refusal" "no refusal section: no last refusal heading"
+assert_not_contains "$STATUS_STDOUT" "planted reason" "no refusal section: never reads a _diag log"
 
 # --- --help ---
 out="$(mktemp)"

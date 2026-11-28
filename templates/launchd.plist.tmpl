@@ -6,9 +6,11 @@
   bin/install-runner.sh, which fills in every placeholder below.
 
   The runner binary lives at @@RUNNER_DIR@@, outside any git checkout, so a
-  merged branch has no path to edit the program this plist launches. The
-  same is true of @@HOOK@@, the one-job gate named in
-  ACTIONS_RUNNER_HOOK_JOB_STARTED below.
+  merged branch has no path to edit the program this plist launches.
+
+  The gate hook and its PIERLESS_ALLOWED_* settings are not set here: their
+  one home is @@RUNNER_DIR@@/.env, which Runner.Listener itself loads on
+  every start (launchd or by hand).
 -->
 <plist version="1.0">
 <dict>
@@ -36,16 +38,6 @@
     <string>@@HOME@@</string>
     <key>PATH</key>
     <string>@@PATH@@</string>
-    <key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key>
-    <string>@@HOOK@@</string>
-    <key>PIERLESS_ALLOWED_WORKFLOW_REF</key>
-    <string>@@ALLOWED_WORKFLOW_REF@@</string>
-    <key>PIERLESS_ALLOWED_REPOSITORY</key>
-    <string>@@ALLOWED_REPOSITORY@@</string>
-    <key>PIERLESS_ALLOWED_REF</key>
-    <string>@@ALLOWED_REF@@</string>
-    <key>PIERLESS_ALLOWED_JOB</key>
-    <string>@@ALLOWED_JOB@@</string>
   </dict>
 
   <key>RunAtLoad</key>

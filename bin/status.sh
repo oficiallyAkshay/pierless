@@ -4,7 +4,9 @@
 # Prints: launchd state and pid, GitHub-side runner status (when --repo is
 # given or the runner dir's own registration is readable), the tail of the
 # deploy log (default $HOME/.pierless/deploy.log, as deploy.sh), the
-# last-failed marker, whether hooks finished for HEAD, and the last refusal line from the newest diag log, if any.
+# last-failed marker, and whether hooks finished for HEAD. It shows no gate
+# refusals: the runner writes the gate's output only to the job's log on
+# GitHub (the "Set up runner" step), never to a _diag log on this Mac.
 #
 # Usage: status.sh [--repo <owner/name>] [--runner-dir <path>]
 
@@ -85,28 +87,4 @@ elif [ "${HOOKED_SHA}" = "${HEAD_SHA}" ]; then
   echo "hooks: match, finished for HEAD ${HEAD_SHA}"
 else
   echo "hooks: differ, last hooked ${HOOKED_SHA} but HEAD is ${HEAD_SHA}"
-fi
-
-echo "== last refusal =="
-DIAG_DIR="${RUNNER_DIR}/_diag"
-if [ -d "${DIAG_DIR}" ]; then
-  # A bash glob, not find | xargs: GNU xargs (the default on Linux) still
-  # runs its command once on empty input unless told not to (BSD xargs on
-  # macOS does not), which listed the current directory instead of
-  # reporting no matches when _diag had no Runner_*.log files at all. The
-  # Runner_*.log names are zero-padded UTC timestamps, so the lexically
-  # last glob match (bash always expands a glob in sorted order) is the
-  # newest one; an unmatched glob is skipped by the -f check below rather
-  # than treated as a literal filename.
-  NEWEST_DIAG=""
-  for _diag_candidate in "${DIAG_DIR}"/Runner_*.log; do
-    [ -f "${_diag_candidate}" ] && NEWEST_DIAG="${_diag_candidate}"
-  done
-  if [ -n "${NEWEST_DIAG}" ]; then
-    grep 'pierless gate: refused' "${NEWEST_DIAG}" | tail -n 1 || echo "no refusal lines in ${NEWEST_DIAG}"
-  else
-    echo "no Runner_*.log files in ${DIAG_DIR}"
-  fi
-else
-  echo "no diag dir at ${DIAG_DIR}"
 fi

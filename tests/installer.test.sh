@@ -224,9 +224,6 @@ case "$1" in
       WorkingDirectory)
         grep -A1 "<key>WorkingDirectory</key>" "$plist" | tail -n1 | sed -e "s/^[[:space:]]*<string>//" -e "s/<\/string>[[:space:]]*$//"
         ;;
-      EnvironmentVariables.ACTIONS_RUNNER_HOOK_JOB_STARTED)
-        grep -A1 "<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key>" "$plist" | tail -n1 | sed -e "s/^[[:space:]]*<string>//" -e "s/<\/string>[[:space:]]*$//"
-        ;;
       *) exit 1 ;;
     esac
     exit 0
@@ -419,6 +416,9 @@ chmod +x "$runner_dir_e/bin/Runner.Listener"
 printf '4.0.0-fixture' > "$runner_dir_e/.runner-version"
 printf '{"gitHubUrl": "https://github.com/owner/repo"}' > "$runner_dir_e/.runner"
 printf 'MY_CUSTOM_VAR=hello\nPIERLESS_ALLOWED_JOB=stale-job\n' > "$runner_dir_e/.env"
+# An older install left the gate settings in the plist too.
+mkdir -p "$home_e/Library/LaunchAgents"
+printf '<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key>\n<string>/old/hook</string>\n<key>PIERLESS_ALLOWED_JOB</key>\n' > "$home_e/Library/LaunchAgents/pierless.runner.plist"
 launchctl_state_e="$(new_tmpdir)/launchctl-state"
 run_install_real HOME="$home_e" LAUNCHCTL_STATE_FILE="$launchctl_state_e" \
   PIERLESS_TEST_RUNNER_VERSION="4.0.0-fixture" PIERLESS_TEST_RUNNER_SHA256="$FIXTURE_SHA256" \
@@ -429,6 +429,10 @@ env_e_content="$(cat "$runner_dir_e/.env" 2>/dev/null || true)"
 assert_contains "$env_e_content" "MY_CUSTOM_VAR=hello" ".env replacement: unrelated line preserved"
 assert_contains "$env_e_content" "PIERLESS_ALLOWED_JOB=deploy" ".env replacement: pierless-managed key updated to the new value"
 assert_not_contains "$env_e_content" "stale-job" ".env replacement: stale pierless-managed value removed"
+assert_contains "$env_e_content" "ACTIONS_RUNNER_HOOK_JOB_STARTED=$runner_dir_e/hooks/job-started-gate.sh" "rerun: .env names the hook"
+plist_e_content="$(cat "$home_e/Library/LaunchAgents/pierless.runner.plist" 2>/dev/null || true)"
+assert_not_contains "$plist_e_content" "ACTIONS_RUNNER_HOOK_JOB_STARTED" "rerun: the plist no longer carries the gate hook"
+assert_not_contains "$plist_e_content" "<key>PIERLESS_ALLOWED_" "rerun: the plist no longer carries the gate settings"
 
 
 # --- dry-run: --name/--labels/--workflow/--branch/--job/--path are parsed ---
@@ -561,38 +565,6 @@ else
   pass "gate script missing: exits non-zero"
 fi
 assert_contains "$nogate_err" "expected gate script at" "gate script missing: clear line naming the problem"
-
-# --- verify: plist ACTIONS_RUNNER_HOOK_JOB_STARTED doesn't match HOOK_DEST ---
-stub_curl_fixture
-stub_tar_fixture
-stub_gh_registration_ok
-stub_launchctl_stateful
-stub_bin plutil '
-case "$1" in
-  -extract)
-    case "$2" in
-      EnvironmentVariables.ACTIONS_RUNNER_HOOK_JOB_STARTED) printf "%s" "/some/wrong/hook/path" ;;
-      *) : ;;
-    esac
-    exit 0
-    ;;
-  *) exit 0 ;;
-esac
-'
-home_g="$(new_tmpdir)"
-runner_dir_g="$home_g/runner"
-launchctl_state_g="$(new_tmpdir)/launchctl-state"
-run_install_real HOME="$home_g" LAUNCHCTL_STATE_FILE="$launchctl_state_g" \
-  PIERLESS_TEST_RUNNER_VERSION="6.0.0-fixture" PIERLESS_TEST_RUNNER_SHA256="$FIXTURE_SHA256" \
-  PIERLESS_TEST_SKIP_PLATFORM_CHECK=1 \
-  -- --repo owner/repo --runner-dir "$runner_dir_g"
-if [ "$INSTALL_EXIT" -eq 0 ]; then
-  fail "verify catches hook path mismatch: exits non-zero (got 0)"
-else
-  pass "verify catches hook path mismatch: exits non-zero"
-fi
-assert_contains "$INSTALL_STDOUT" "verify FAILED" "verify catches hook path mismatch: names the failure"
-assert_contains "$INSTALL_STDOUT" "plist ACTIONS_RUNNER_HOOK_JOB_STARTED is '/some/wrong/hook/path'" "verify catches hook path mismatch: names the specific check"
 
 # --- verify: installed hook sha256 does not match the repo's gate script ---
 # cp is overridden ONLY for the hook-copy destination (everything else
