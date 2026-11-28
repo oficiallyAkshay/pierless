@@ -11,10 +11,20 @@
 #
 # ONE HOME for the gate: ACTIONS_RUNNER_HOOK_JOB_STARTED and the
 # PIERLESS_ALLOWED_* settings live only in <runner-dir>/.env. Runner.Listener
-# loads that file itself at start (Program.cs LoadAndSetEnv, actions/runner
-# v2.337.0 and v2.338.2) and Runner.Worker, which runs the hook, inherits
-# its environment, so a launchd start and a hand start (`./run.sh`) are
-# gated alike. The plist sets no gate keys; a rerun renders it fresh.
+# loads that file itself at start, the same at v2.337.0 (pinned) and
+# v2.338.2:
+#   https://github.com/actions/runner/blob/v2.337.0/src/Runner.Listener/Program.cs
+#   https://github.com/actions/runner/blob/v2.338.2/src/Runner.Listener/Program.cs
+#     Main: "LoadAndSetEnv();"
+#     LoadAndSetEnv: "string envFile = Path.Combine(rootDir, \".env\");"
+#                    "Environment.SetEnvironmentVariable(envKey, envValue);"
+# and run.sh hands every start, launchd or by hand, to that same program
+# (src/Misc/layoutroot/run-helper.sh.template at both tags:
+# "\"$DIR\"/bin/Runner.Listener run $*"). Runner.Worker, which runs the
+# hook, is started with "environment: null" (src/Runner.Listener/
+# JobDispatcher.cs), so it inherits what Runner.Listener loaded. A launchd
+# start and a hand start are gated alike. The plist sets no gate keys; a
+# rerun renders it fresh.
 #
 # RESIDUAL: a refused job's `uses:` actions are still downloaded into
 # <runner-dir>/_work/_actions before the gate ever runs — the runner
