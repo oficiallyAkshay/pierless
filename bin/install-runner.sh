@@ -9,12 +9,12 @@
 # branch can never edit the gate that is about to judge it → render and
 # load the LaunchAgent → verify every piece actually took.
 #
-# UNSUPPORTED: hand-starting the runner (`cd <runner-dir> && ./run.sh`)
-# outside launchd. On the launchd path the plist's EnvironmentVariables set
-# ACTIONS_RUNNER_HOOK_JOB_STARTED and the PIERLESS_ALLOWED_* settings; its
-# command line reads no .env. The installer also writes them to
-# <runner-dir>/.env, but a hand-started runner gets none of the plist's
-# settings, so nothing here vouches that it runs gated.
+# ONE HOME for the gate: ACTIONS_RUNNER_HOOK_JOB_STARTED and the
+# PIERLESS_ALLOWED_* settings live only in <runner-dir>/.env. Runner.Listener
+# loads that file itself at start (Program.cs LoadAndSetEnv, actions/runner
+# v2.337.0 and v2.338.2) and Runner.Worker, which runs the hook, inherits
+# its environment, so a launchd start and a hand start (`./run.sh`) are
+# gated alike. The plist sets no gate keys; a rerun renders it fresh.
 #
 # RESIDUAL: a refused job's `uses:` actions are still downloaded into
 # <runner-dir>/_work/_actions before the gate ever runs — the runner
@@ -244,7 +244,7 @@ LOG_PATH="${RUNNER_DIR}/runner.log"
 if [ "${DRY_RUN}" -eq 1 ]; then
   plan "would render ${TEMPLATE} to ${INSTALLED_PLIST}"
   plan "would run: launchctl bootout gui/\$(id -u)/${LABEL} (if loaded), then launchctl bootstrap gui/\$(id -u) ${INSTALLED_PLIST}"
-  plan "would verify: plist exists, launchctl print gui/\$(id -u)/${LABEL} shows state = running, installed hook sha256 matches repo copy, plist and .env both name ${HOOK_DEST}"
+  plan "would verify: plist exists, launchctl print gui/\$(id -u)/${LABEL} shows state = running, installed hook sha256 matches repo copy, .env names ${HOOK_DEST}"
   if [ -n "${PLATFORM_REFUSAL_REASON}" ]; then
     plan "install-runner.sh: dry run complete — NOTE: this host would be refused: ${PLATFORM_REFUSAL_REASON}"
   else
@@ -254,7 +254,7 @@ if [ "${DRY_RUN}" -eq 1 ]; then
 fi
 
 mkdir -p "$(dirname "${INSTALLED_PLIST}")"
-sed -e "s|@@LABEL@@|${LABEL}|g" -e "s|@@RUNNER_DIR@@|${RUNNER_DIR}|g" -e "s|@@HOOK@@|${HOOK_DEST}|g" -e "s|@@ALLOWED_WORKFLOW_REF@@|${ALLOWED_WORKFLOW_REF}|g" -e "s|@@ALLOWED_REPOSITORY@@|${REPO_SLUG}|g" -e "s|@@ALLOWED_REF@@|${ALLOWED_REF}|g" -e "s|@@ALLOWED_JOB@@|${JOB}|g" -e "s|@@LOG@@|${LOG_PATH}|g" -e "s|@@PATH@@|${BAKED_PATH}|g" -e "s|@@HOME@@|${HOME}|g" "${TEMPLATE}" > "${INSTALLED_PLIST}"
+sed -e "s|@@LABEL@@|${LABEL}|g" -e "s|@@RUNNER_DIR@@|${RUNNER_DIR}|g" -e "s|@@LOG@@|${LOG_PATH}|g" -e "s|@@PATH@@|${BAKED_PATH}|g" -e "s|@@HOME@@|${HOME}|g" "${TEMPLATE}" > "${INSTALLED_PLIST}"
 log "rendered plist to ${INSTALLED_PLIST}"
 
 if launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1; then
@@ -272,13 +272,6 @@ VERIFY_FAILURES=()
 
 if ! launchctl print "gui/$(id -u)/${LABEL}" 2>/dev/null | grep -q 'state = running'; then
   VERIFY_FAILURES+=("launchctl print gui/$(id -u)/${LABEL} does not show state = running")
-fi
-
-if [ -f "${INSTALLED_PLIST}" ]; then
-  INSTALLED_HOOK_PATH="$(plutil -extract EnvironmentVariables.ACTIONS_RUNNER_HOOK_JOB_STARTED raw "${INSTALLED_PLIST}" 2>/dev/null || true)"
-  if [ "${INSTALLED_HOOK_PATH}" != "${HOOK_DEST}" ]; then
-    VERIFY_FAILURES+=("plist ACTIONS_RUNNER_HOOK_JOB_STARTED is '${INSTALLED_HOOK_PATH:-<unset>}', expected ${HOOK_DEST}")
-  fi
 fi
 
 INSTALLED_HOOK_SHA="$(shasum -a 256 "${HOOK_DEST}" 2>/dev/null | awk '{print $1}')"
@@ -299,4 +292,4 @@ if [ "${#VERIFY_FAILURES[@]}" -gt 0 ]; then
   exit 1
 fi
 
-log "verified: ${LABEL} running, hook sha256 matches repo, plist and .env both point at ${HOOK_DEST}"
+log "verified: ${LABEL} running, hook sha256 matches repo, .env points at ${HOOK_DEST}"
