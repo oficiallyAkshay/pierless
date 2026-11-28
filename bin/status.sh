@@ -6,7 +6,16 @@
 # deploy log (default $HOME/.pierless/deploy.log, as deploy.sh), the
 # last-failed marker, and whether hooks finished for HEAD. It shows no gate
 # refusals: the runner writes the gate's output only to the job's log on
-# GitHub (the "Set up runner" step), never to a _diag log on this Mac.
+# GitHub (the "Set up runner" step), never to a _diag log on this Mac. The
+# same at actions/runner v2.337.0 and v2.338.2:
+#   https://github.com/actions/runner/blob/v2.337.0/src/Runner.Worker/Handlers/OutputManager.cs
+#   https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Handlers/OutputManager.cs
+#     every hook stdout and stderr line: "_executionContext.Output(line);"
+#   src/Runner.Worker/ExecutionContext.cs Write(): "_logger.Write(msg);" and
+#     "_jobServerQueue.QueueWebConsoleLine(_record.Id, msg, totalLines);",
+#     with no Trace call, so not even Worker_*.log gets the line
+#   src/Runner.Listener/JobDispatcher.cs: worker output reaches Runner_*.log
+#     only "if (!TaskResultUtil.IsValidReturnCode(returnCode))", a crash.
 #
 # Usage: status.sh [--repo <owner/name>] [--runner-dir <path>]
 
