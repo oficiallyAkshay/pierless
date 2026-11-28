@@ -10,7 +10,11 @@
 
   The gate hook and its PIERLESS_ALLOWED_* settings are not set here: their
   one home is @@RUNNER_DIR@@/.env, which Runner.Listener itself loads on
-  every start (launchd or by hand).
+  every start (launchd or by hand). Main calls LoadAndSetEnv, which calls
+  Environment.SetEnvironmentVariable(envKey, envValue) for each line of
+  Path.Combine(rootDir, ".env"), the same at v2.337.0 and v2.338.2:
+  https://github.com/actions/runner/blob/v2.337.0/src/Runner.Listener/Program.cs
+  https://github.com/actions/runner/blob/v2.338.2/src/Runner.Listener/Program.cs
 -->
 <plist version="1.0">
 <dict>
