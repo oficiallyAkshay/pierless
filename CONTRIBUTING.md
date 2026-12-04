@@ -12,7 +12,7 @@ An agent reads `AGENTS.md` first for the short version of this file. The system 
 4. **Run the local checks**: `make hooks` once per clone installs the pre-commit hooks, then `make check` runs those same hooks, actionlint and the tests, and `make coverage` adds coverage at CI's 100 percent total bar. The 90 percent changed-lines bar needs a pull request's base, so only CI runs it.
 5. **Open the PR** with the template filled in: what changes for the operator, what does not change, how to undo it.
 6. **CI must be green** on every check before merge. Nothing is merged with a check skipped.
-7. **No release labels, no version bumps in PRs.** Releases are cut separately; a PR never carries release metadata.
+7. **No release labels, no version bumps in PRs.** The release workflow picks the version after the merge; a PR never carries release metadata.
 
 ## What CI runs
 
@@ -66,9 +66,9 @@ Open an issue with the failing step's output from the GitHub run and the output 
 
 pierless is not a package. There is no npm or PyPI publish step: the action is installed straight from this repo, and a consumer's `uses: oficiallyAkshay/pierless@v1` follows a floating major tag, not a registry.
 
-Releases are cut from a tag, not from a PR, and only the owner pushes one: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+Each merge to `main` that changes what a consumer runs (`action.yml`, `bin/`, `templates/` or `examples/` since the newest `v1.Y.Z` tag) is released by `.github/workflows/release.yml` with the next patch number; a merge of only docs, tests, the CHANGELOG or `.github/` makes no release. `scripts/release/next-tag.sh` picks the version, and `tests/release.test.sh` pins the pick. A pushed `v1.Y.Z` tag still starts the same workflow, for a minor version.
 
-`.github/workflows/release.yml` takes it from there: it runs the whole suite, cuts the GitHub release with the CHANGELOG lines added since the previous version tag, and only then moves the floating `v1` tag onto the new commit. Moving `v1` last means a tag that failed its own tests never becomes what every consumer's workflow pulls next.
+The workflow runs the whole suite, cuts the GitHub release with the CHANGELOG lines added since the previous version tag (on a merge the release creates the tag), and only then moves the floating `v1` tag onto the new commit. Moving `v1` last means a commit that failed its own tests never becomes what every consumer's workflow pulls next. A re-run on a commit that already holds its tag makes nothing new and only moves `v1`.
 
 ## License
 

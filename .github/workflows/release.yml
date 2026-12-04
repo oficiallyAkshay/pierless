@@ -1,6 +1,8 @@
-# .github/workflows/release.yml — a pushed v1.Y.Z tag runs the test suite,
-# cuts the GitHub release from the CHANGELOG, then moves the floating v1
-# tag onto it.
+# .github/workflows/release.yml — each merge to main that changes what a
+# consumer runs, and each pushed v1.Y.Z tag, runs the test suite, cuts the
+# GitHub release from the CHANGELOG, then moves the floating v1 tag onto it.
+# scripts/release/next-tag.sh picks the version; a merge of only docs,
+# tests or CI makes no release.
 #
 # pierless is not a package: there is nothing here to publish to npm or
 # PyPI. The action is installed straight from this repo, pinned by the
@@ -12,18 +14,44 @@ name: Release
 
 on:
   push:
+    branches: [main]
     # Only the v1 line moves v1: a v2.0.0 or v10.0.0 tag starts no release.
     tags:
       - 'v1.[0-9]+.[0-9]+'
 
 permissions: {}
 
+# One release at a time: two quick merges would otherwise both read the
+# same newest tag and both pick the same next version.
 concurrency:
-  group: release-${{ github.sha }}
+  group: release
   cancel-in-progress: false
 
 jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pick compares HEAD with the newest version tag, which needs
+          # every tag and the history between it and here.
+          fetch-depth: 0
+          persist-credentials: false
+      - id: pick
+        run: |
+          set -euo pipefail
+          tag="$(bash scripts/release/next-tag.sh)"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "release: ${tag:-none due}"
+
   test:
+    needs: pick
+    if: needs.pick.outputs.tag != ''
     # The same OS list as ci.yml's tests job: the action runs on macOS.
     strategy:
       fail-fast: false
@@ -40,7 +68,7 @@ jobs:
       - run: bash tests/run.sh
 
   release:
-    needs: test
+    needs: [pick, test]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -55,7 +83,7 @@ jobs:
 
       - name: Write the notes from the CHANGELOG lines this version added
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.pick.outputs.tag }}
         run: |
           set -euo pipefail
           previous="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname \
@@ -71,16 +99,18 @@ jobs:
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        # A re-run after a later step failed finds the release already
-        # made, so it refreshes the notes instead of failing on the
-        # duplicate.
+          TAG: ${{ needs.pick.outputs.tag }}
+        # On a merge the tag does not exist yet: the release creates it at
+        # this commit. A re-run after a later step failed finds the release
+        # already made, so it refreshes the notes instead of failing on the
+        # duplicate. A tag made with this token starts no second run.
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TAG" --notes-file notes.md
           else
-            gh release create "$TAG" --title "$TAG" --notes-file notes.md
+            gh release create "$TAG" --title "$TAG" --notes-file notes.md \
+              --target "$(git rev-parse HEAD)"
           fi
 
       - name: Move the floating v1 tag onto this release
@@ -94,12 +124,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           git config user.email "actions@github.com"
           git config user.name "github-actions[bot]"
-          git tag -f v1 "$TAG"
+          git tag -f v1 HEAD
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
             push -f "https://github.com/${REPO}.git" refs/tags/v1
