@@ -2,6 +2,7 @@
 
 One line per merged change, newest first. No version numbers here.
 
+- Each merge that changes the action, its scripts, its templates or its examples is released at once with the next patch number, and v1 moves to it; the first such release holds the ref-lock fetch retry and the unload wait.
 - The gate hook and its settings live only in the runner's .env, which the runner loads on a launchd start and a hand start alike; the plist no longer carries a second copy. Status no longer shows a last-refusal line, because the runner writes the gate's refusal only to the job's log on GitHub.
 - A deploy whose fetch loses a ref-lock race to another fetch of the same repo fetches once more instead of failing, and a changed plist of a running job waits for launchd to drop the old job before bootstrapping it.
 - A deploy whose lock folder has no parent no longer waits ten minutes and blames another deploy: the default parent is created, and a custom lock_dir with a missing parent is refused at once with its path. Eight docs and comments now say what the code does.
