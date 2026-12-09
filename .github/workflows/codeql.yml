@@ -12,7 +12,7 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Weekly, off the clonometer workflow's daily schedule (17 3 * * *)
+    # Weekly, off the clonometer workflow's hourly schedule (17 * * * *)
     # and the Wednesday scorecard run (38 5 * * 3), so none of them
     # compete for the same runner minute.
     - cron: "24 4 * * 1"

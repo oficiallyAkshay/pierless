@@ -122,11 +122,6 @@ jobs:
           sed \
             -e "s|@@LABEL@@|pierless.runner|g" \
             -e "s|@@RUNNER_DIR@@|/tmp/pierless-runner|g" \
-            -e "s|@@HOOK@@|/tmp/pierless-runner/hooks/job-started-gate.sh|g" \
-            -e "s|@@ALLOWED_WORKFLOW_REF@@|owner/repo/.github/workflows/deploy.yml@refs/heads/main|g" \
-            -e "s|@@ALLOWED_REPOSITORY@@|owner/repo|g" \
-            -e "s|@@ALLOWED_REF@@|refs/heads/main|g" \
-            -e "s|@@ALLOWED_JOB@@|deploy|g" \
             -e "s|@@LOG@@|/tmp/pierless-runner/runner.log|g" \
             -e "s|@@PATH@@|/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin|g" \
             -e "s|@@HOME@@|/tmp|g" \
