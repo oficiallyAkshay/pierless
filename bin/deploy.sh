@@ -370,7 +370,7 @@ prune_worktrees() {
     return
   fi
   local pruned=0 skipped=0 merged="" merged_read=0
-  local wt br wt_base lock_file merged_pr tip
+  local wt br wt_base lock_file merged_pr merged_jq tip
   while IFS= read -r line; do
     case "${line}" in
       worktree*) wt="${line#worktree }" ;;
@@ -393,9 +393,11 @@ prune_worktrees() {
             # deploy prunes it, so the newest merged pull requests suffice.
             if [ "${merged_read}" = 0 ]; then
               merged_read=1
-              merged=$(gh pr list --state merged --limit 200 --json number,headRefName,headRefOid \
-                --jq '.[] | "\(.number) \(.headRefName) \(.headRefOid)"' 2>>"${LOG}" < /dev/null) \
-                || { log "worktree prune: gh pr list failed — keeping every worktree"; merged=""; }
+              merged_jq='.[] | "\(.number) \(.headRefName) \(.headRefOid)"'
+              if ! merged=$(gh pr list --state merged --limit 200 --json number,headRefName,headRefOid --jq "${merged_jq}" 2>>"${LOG}" < /dev/null); then
+                log "worktree prune: gh pr list failed — keeping every worktree"
+                merged=""
+              fi
             fi
             merged_pr=$(printf '%s\n' "${merged}" | awk -v b="${br}" -v t="${tip}" '$2 == b && $3 == t { print $1; exit }')
             if [ -z "${merged_pr}" ]; then
