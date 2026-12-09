@@ -1,6 +1,6 @@
 # Changelog
 
-One line per merged change, newest first. No version numbers here.
+One line per merged change, newest first. No version numbers here. Release notes are the '- ' lines a version adds to this file, so add a new line and never reword or move an old one.
 
 - Each merge that changes the action, its scripts, its templates or its examples is released at once with the next patch number, and v1 moves to it; the first such release holds the ref-lock fetch retry and the unload wait.
 - The gate hook and its settings live only in the runner's .env, which the runner loads on a launchd start and a hand start alike; the plist no longer carries a second copy. Status no longer shows a last-refusal line, because the runner writes the gate's refusal only to the job's log on GitHub.
