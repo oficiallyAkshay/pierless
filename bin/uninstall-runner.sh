@@ -13,9 +13,12 @@
 
 set -euo pipefail
 
-LABEL="pierless.runner"
+# shellcheck source=bin/defaults.sh
+. "$(dirname "${BASH_SOURCE[0]}")/defaults.sh"
+
+LABEL="${PIERLESS_RUNNER_LABEL}"
 REPO_SLUG=""
-RUNNER_DIR="${HOME:-$PWD}/.pierless/runner"
+RUNNER_DIR="${PIERLESS_DEFAULT_DIR}/runner"
 PURGE=0
 
 usage() {

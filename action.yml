@@ -9,9 +9,10 @@
 # runner's ephemeral workspace. Checking out the ref here would create a
 # second, throwaway copy the deploy script never touches.
 #
-# Optional inputs default to "" here and are handed straight through to
-# bin/deploy.sh's own env, which applies ITS defaults on an empty value —
-# one source of truth for what "unset" means, not two.
+# No input has a default here: an unset input reaches bin/deploy.sh empty,
+# and deploy.sh applies the defaults from bin/defaults.sh. deploy.sh writes
+# the log path and state folder it used to its outputs, and the steps below
+# read those, so no path is worked out twice.
 #
 # Every value a `run:` step needs is mapped into that step's `env:` and read
 # back as `$VAR` — never spliced as `${{ inputs.* }}` / `${{ steps.* }}`
@@ -29,53 +30,41 @@ inputs:
     description: Path to the git checkout to deploy.
     required: true
   branch:
-    description: Branch to track and fast-forward to.
+    description: Branch to track and fast-forward to. Empty uses main.
     required: false
-    default: "main"
   log:
     description: Deploy log file path. Empty uses bin/deploy.sh's own default.
     required: false
-    default: ""
   lock_dir:
     description: Cross-process lock directory. Empty uses bin/deploy.sh's own default.
     required: false
-    default: ""
   install:
     description: Newline "glob=command" pairs run in a changed file's directory; "none" disables; empty uses the npm-install default.
     required: false
-    default: ""
   services_dir:
     description: Repo-relative folder of launchd plists to load/unload on change. Empty skips.
     required: false
-    default: ""
   kick:
     description: Space-separated launchd labels to kickstart after a pull that moved HEAD, and on a run that resumes unfinished hooks. Empty skips.
     required: false
-    default: ""
   prune_worktrees:
-    description: Prune worktrees whose branch's PR merged. true or false.
+    description: Prune worktrees whose branch's PR merged. true or false; empty uses true.
     required: false
-    default: "true"
   self_label:
-    description: launchd label of the runner's own service definition; never reloaded from inside a deploy.
+    description: launchd label of the runner's own service definition; never reloaded from inside a deploy. Empty uses the runner's own label.
     required: false
-    default: "pierless.runner"
   on_failure:
     description: Command to run once when the deploy fails. Empty means no alerting.
     required: false
-    default: ""
   on_recovery:
     description: Command to run once on the first successful deploy after a prior failure. Empty means no alerting.
     required: false
-    default: ""
   on_park:
     description: Command to run once after a deploy that parks uncommitted edits and then deploys. Empty means no command.
     required: false
-    default: ""
   state_dir:
     description: Directory holding the last-failed marker and the hook-idempotency marker between runs. Empty uses $HOME/.pierless.
     required: false
-    default: ""
 outputs:
   deployed:
     description: "true if this run fast-forwarded the checkout, false otherwise."
@@ -89,6 +78,12 @@ outputs:
   to_sha:
     description: Commit the checkout reached by the pull. Empty when nothing was pulled.
     value: ${{ steps.deploy.outputs.to_sha }}
+  log_path:
+    description: Deploy log file the run wrote.
+    value: ${{ steps.deploy.outputs.log_path }}
+  state_dir:
+    description: Folder holding the run's markers.
+    value: ${{ steps.deploy.outputs.state_dir }}
 runs:
   using: composite
   steps:
@@ -113,12 +108,11 @@ runs:
         PIERLESS_ACTION_PATH: ${{ github.action_path }}
       run: |
         set +e
-        resolved_log="${PIERLESS_LOG:-$HOME/.pierless/deploy.log}"
-        echo "log_path=${resolved_log}" >> "${GITHUB_OUTPUT}"
         "${PIERLESS_ACTION_PATH}/bin/deploy.sh"
         code=$?
         echo "exit_code=${code}" >> "${GITHUB_OUTPUT}"
-        reason="$(tail -n 1 "${resolved_log}" 2>/dev/null || true)"
+        log_path="$(sed -n 's/^log_path=//p' "${GITHUB_OUTPUT}" | tail -n 1)"
+        reason="$(tail -n 1 "${log_path}" 2>/dev/null || true)"
         echo "reason=${reason}" >> "${GITHUB_OUTPUT}"
 
     # always(): a cancelled or timed-out job still alerts. Its deploy never
@@ -127,7 +121,8 @@ runs:
       if: always() && steps.deploy.outputs.exit_code != '0'
       shell: bash
       env:
-        PIERLESS_STATE_DIR: ${{ inputs.state_dir }}
+        PIERLESS_STATE_DIR: ${{ steps.deploy.outputs.state_dir || inputs.state_dir }}
+        PIERLESS_ACTION_PATH: ${{ github.action_path }}
         PIERLESS_ON_FAILURE: ${{ inputs.on_failure }}
         PIERLESS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         PIERLESS_SHA: ${{ github.sha }}
@@ -141,7 +136,9 @@ runs:
           export PIERLESS_EXIT_CODE=1
           export PIERLESS_REASON="deploy was cancelled or timed out before it finished"
         fi
-        state_dir="${PIERLESS_STATE_DIR:-$HOME/.pierless}"
+        # A deploy cancelled before it wrote state_dir leaves it to defaults.sh.
+        . "${PIERLESS_ACTION_PATH}/bin/defaults.sh"
+        state_dir="${PIERLESS_STATE_DIR:-${PIERLESS_DEFAULT_DIR}}"
         mkdir -p "$state_dir"
         echo "$PIERLESS_RUN_URL" > "$state_dir/last-failed"
         if [ -n "$PIERLESS_ON_FAILURE" ]; then
@@ -153,7 +150,8 @@ runs:
       if: steps.deploy.outputs.exit_code == '0'
       shell: bash
       env:
-        PIERLESS_STATE_DIR: ${{ inputs.state_dir }}
+        PIERLESS_STATE_DIR: ${{ steps.deploy.outputs.state_dir || inputs.state_dir }}
+        PIERLESS_ACTION_PATH: ${{ github.action_path }}
         PIERLESS_ON_RECOVERY: ${{ inputs.on_recovery }}
         PIERLESS_DEPLOYED: ${{ steps.deploy.outputs.deployed }}
         PIERLESS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -161,7 +159,8 @@ runs:
         PIERLESS_EXIT_CODE: "0"
       run: |
         set -uo pipefail
-        marker="${PIERLESS_STATE_DIR:-$HOME/.pierless}/last-failed"
+        . "${PIERLESS_ACTION_PATH}/bin/defaults.sh"
+        marker="${PIERLESS_STATE_DIR:-${PIERLESS_DEFAULT_DIR}}/last-failed"
         if [ -f "$marker" ] && [ "$PIERLESS_DEPLOYED" = "true" ]; then
           if [ -n "$PIERLESS_ON_RECOVERY" ]; then
             eval "$PIERLESS_ON_RECOVERY"

@@ -26,9 +26,12 @@
 
 set -euo pipefail
 
-LABEL="pierless.runner"
+# shellcheck source=bin/defaults.sh
+. "$(dirname "${BASH_SOURCE[0]}")/defaults.sh"
+
+LABEL="${PIERLESS_RUNNER_LABEL}"
 REPO_SLUG=""
-RUNNER_DIR="${HOME:-$PWD}/.pierless/runner"
+RUNNER_DIR="${PIERLESS_DEFAULT_DIR}/runner"
 
 usage() {
   cat <<'USAGE'
@@ -86,7 +89,7 @@ else
 fi
 
 echo "== deploy log =="
-LOG_PATH="${PIERLESS_LOG:-${HOME:-$PWD}/.pierless/deploy.log}"
+LOG_PATH="${PIERLESS_LOG:-${PIERLESS_DEFAULT_DIR}/deploy.log}"
 if [ -f "${LOG_PATH}" ]; then
   tail -n 3 "${LOG_PATH}"
 else
@@ -94,7 +97,7 @@ else
 fi
 
 # Same state folder and marker names as bin/deploy.sh and action.yml.
-STATE_DIR="${PIERLESS_STATE_DIR:-${HOME:-$PWD}/.pierless}"
+STATE_DIR="${PIERLESS_STATE_DIR:-${PIERLESS_DEFAULT_DIR}}"
 
 echo "== last failed =="
 if [ -s "${STATE_DIR}/last-failed" ]; then

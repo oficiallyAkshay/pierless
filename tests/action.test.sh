@@ -35,21 +35,14 @@ assert_empty "$uses_lines" "action: no 'uses:' of any action (third-party or oth
 
 assert_not_contains "$content" "actions/checkout" "action: no checkout step"
 
-# Run the action's own steps with every optional input at its declared
-# default. GitHub does not expand $HOME in an input default, so the value is
-# handed to the steps as the literal text. Against a real fixture repo this
-# asserts the checkout stays clean and the markers land under the real HOME.
+# No input carries a default of its own: deploy.sh and bin/defaults.sh own them.
+input_defaults="$(awk '/^inputs:/ { i = 1; next } /^outputs:/ { i = 0 } i && /^    default:/' "$ACTION_FILE")"
+assert_empty "$input_defaults" "action: no input declares a default"
+assert_contains "$content" "steps.deploy.outputs.state_dir" "action: the alert steps read the state folder deploy.sh used"
 
-# input_default NAME — the declared default of input NAME, quotes stripped.
-input_default() {
-  awk -v want="  $1:" '
-    $0 == want { inblock = 1; next }
-    inblock && /^  [a-z_]+:/ { exit }
-    inblock && /^    default:/ {
-      sub(/^    default: */, ""); gsub(/"/, ""); print; exit
-    }
-  ' "$ACTION_FILE"
-}
+# Run the action's own steps with every optional input unset, which GitHub
+# hands to the steps as empty text. Against a real fixture repo this asserts
+# the checkout stays clean and the markers land under the real HOME.
 
 # step_script NAME — the run: body of the step called NAME, de-indented.
 step_script() {
@@ -61,7 +54,7 @@ step_script() {
   ' "$ACTION_FILE"
 }
 
-state_default="$(input_default state_dir)"
+state_default=""
 base="$(new_tmpdir)"
 origin="$base/origin.git"
 host="$base/host"
@@ -116,6 +109,7 @@ fi
   HOME="$fake_home" PIERLESS_STATE_DIR="$state_default" \
   PIERLESS_ON_FAILURE="" PIERLESS_RUN_URL="run-1" \
   PIERLESS_EXIT_CODE=1 \
+  PIERLESS_ACTION_PATH="$REPO_ROOT" \
   bash -c "$(step_script 'Failure command')" >/dev/null 2>&1
 )
 assert_empty "$(git -C "$host" status --porcelain)" "action defaults: checkout is clean after the failure step"
@@ -129,6 +123,7 @@ fi
   cd "$host" || exit 1
   HOME="$fake_home" PIERLESS_STATE_DIR="$state_default" \
   PIERLESS_ON_RECOVERY="" PIERLESS_DEPLOYED=true \
+  PIERLESS_ACTION_PATH="$REPO_ROOT" \
   bash -c "$(step_script 'Recovery command')" >/dev/null 2>&1
 )
 if [ -f "$fake_home/.pierless/last-failed" ]; then
@@ -188,6 +183,7 @@ recovery_cycle() {
       cd "$rhost" || exit 1
       HOME="$rhome" PIERLESS_STATE_DIR="$state_default" \
       PIERLESS_ON_FAILURE="" PIERLESS_RUN_URL="run" PIERLESS_EXIT_CODE="$code" \
+      PIERLESS_ACTION_PATH="$REPO_ROOT" \
       bash -c "$(step_script 'Failure command')" >/dev/null 2>&1
     )
   else
@@ -196,6 +192,7 @@ recovery_cycle() {
       HOME="$rhome" PIERLESS_STATE_DIR="$state_default" \
       PIERLESS_ON_RECOVERY="echo recovered >> $rbase/recovery-calls" \
       PIERLESS_DEPLOYED="$deployed" \
+      PIERLESS_ACTION_PATH="$REPO_ROOT" \
       bash -c "$(step_script 'Recovery command')" >/dev/null 2>&1
     )
   fi
@@ -208,6 +205,7 @@ recovery_cycle() {
   PIERLESS_ON_FAILURE="printf '%s %s' \"\$PIERLESS_FROM_SHA\" \"\$PIERLESS_TO_SHA\" > $rbase/failure-env" \
   PIERLESS_RUN_URL="run" PIERLESS_EXIT_CODE=2 \
   PIERLESS_FROM_SHA="1111111" PIERLESS_TO_SHA="2222222" \
+  PIERLESS_ACTION_PATH="$REPO_ROOT" \
   bash -c "$(step_script 'Failure command')" >/dev/null 2>&1
 )
 assert_eq "1111111 2222222" "$(cat "$rbase/failure-env" 2>/dev/null)" "on_failure: environment carries PIERLESS_FROM_SHA and PIERLESS_TO_SHA"
@@ -250,6 +248,7 @@ cbase="$(new_tmpdir)"
   HOME="$fake_home" PIERLESS_STATE_DIR="$cbase/state" \
   PIERLESS_ON_FAILURE="printf '%s|%s' \"\$PIERLESS_EXIT_CODE\" \"\$PIERLESS_REASON\" > $cbase/failure-env" \
   PIERLESS_RUN_URL="run" PIERLESS_EXIT_CODE="" PIERLESS_REASON="" \
+  PIERLESS_ACTION_PATH="$REPO_ROOT" \
   bash -c "$(step_script 'Failure command')" >/dev/null 2>&1
 )
 assert_contains "$(cat "$cbase/failure-env" 2>/dev/null)" "cancelled or timed out" "failure step: with no exit_code the reason names the cancel or timeout"
