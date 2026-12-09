@@ -1,6 +1,6 @@
 # Contributing
 
-pierless is a few hundred lines of shell and one workflow file. Keeping it that small is the point. The bar for a change: it makes a deploy safer, or the tool simpler.
+pierless is a small set of shell scripts. Keeping it small is the point. The bar for a change: it makes a deploy safer, or the tool simpler.
 
 An agent reads `AGENTS.md` first for the short version of this file. The system and deploy-flow diagrams live in `docs/architecture.md`.
 
