@@ -131,6 +131,63 @@ esac
 run_status -- --runner-dir "$runner_dir_with_reg"
 assert_contains "$STATUS_STDOUT" "picked-up-from-dot-runner: online (busy=false)" "GitHub repo read from .runner: uses the parsed slug"
 
+# --- GitHub: an empty runner list means this runner was dropped ---
+# GitHub removes a runner that is offline for 14 days; .runner stays here.
+dropped_dir="$(new_tmpdir)/runner"
+mkdir -p "$dropped_dir"
+printf '{\n  "agentName": "dropped-mac",\n  "gitHubUrl": "https://github.com/owner/repo"\n}\n' > "$dropped_dir/.runner"
+stub_bin gh '
+case "$1" in
+  auth) exit 0 ;;
+  api) exit 0 ;;
+  *) exit 1 ;;
+esac
+'
+run_status -- --runner-dir "$dropped_dir"
+assert_contains "$STATUS_STDOUT" "runner dropped-mac is not registered with GitHub for owner/repo" "empty runner list: names the runner and says it is not registered"
+assert_contains "$STATUS_STDOUT" "fix: rm $dropped_dir/.runner, then run pierless install --repo owner/repo again" "empty runner list: gives the fix"
+assert_contains "$STATUS_STDOUT" "== hooks ==" "empty runner list: still prints every section"
+if [ "$STATUS_EXIT" -eq 0 ]; then
+  fail "empty runner list: exits non-zero (got 0)"
+else
+  pass "empty runner list: exits non-zero"
+fi
+
+# --- GitHub: a list that names another runner only, and no .runner here ---
+stub_bin gh '
+case "$1" in
+  auth) exit 0 ;;
+  api) echo "other-pierless-mac-2: online (busy=false)"; exit 0 ;;
+  *) exit 1 ;;
+esac
+'
+run_status -- --repo owner/repo --runner-dir "$(new_tmpdir)/runner"
+assert_contains "$STATUS_STDOUT" "is not registered with GitHub for owner/repo" "other runner only: this runner is not registered"
+assert_contains "$STATUS_STDOUT" "fix: run pierless install --repo owner/repo" "other runner only, no .runner: the fix is a plain install"
+
+# --- GitHub: the list names this runner -> exit 0 ---
+stub_bin gh '
+case "$1" in
+  auth) exit 0 ;;
+  api) echo "dropped-mac-2: offline (busy=false)"; echo "dropped-mac: online (busy=false)"; exit 0 ;;
+  *) exit 1 ;;
+esac
+'
+run_status -- --runner-dir "$dropped_dir"
+assert_not_contains "$STATUS_STDOUT" "not registered" "listed runner: no not-registered line"
+assert_exit 0 "$STATUS_EXIT" "listed runner: exits 0"
+
+# --- GitHub: the list cannot be read -> says so, no verdict ---
+stub_bin gh '
+case "$1" in
+  auth) exit 0 ;;
+  *) exit 1 ;;
+esac
+'
+run_status -- --runner-dir "$dropped_dir"
+assert_contains "$STATUS_STDOUT" "could not read runner status from GitHub for owner/repo" "unreadable list: says so"
+assert_exit 0 "$STATUS_EXIT" "unreadable list: no verdict, exits 0"
+
 # --- deploy log: tail of PIERLESS_LOG ---
 log_file="$(new_tmpdir)/runner.log"
 printf 'line one\nline two\nline three\nline four\n' > "$log_file"

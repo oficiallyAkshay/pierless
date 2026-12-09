@@ -17,6 +17,11 @@
 #   src/Runner.Listener/JobDispatcher.cs: worker output reaches Runner_*.log
 #     only "if (!TaskResultUtil.IsValidReturnCode(returnCode))", a crash.
 #
+# GitHub removes a runner that is offline for 14 days, while the
+# installer trusts <runner-dir>/.runner. When GitHub's list does not name
+# this runner (agentName in .runner, else the installer's default name),
+# status says so, gives the fix and exits 1 after printing every section.
+#
 # Usage: status.sh [--repo <owner/name>] [--runner-dir <path>]
 
 set -euo pipefail
@@ -48,12 +53,31 @@ else
 fi
 
 echo "== GitHub =="
+STATUS_EXIT=0
 if [ -z "${REPO_SLUG}" ] && [ -f "${RUNNER_DIR}/.runner" ]; then
   REPO_SLUG="$(sed -n 's#.*"gitHubUrl": *"https://github.com/\([^"]*\)".*#\1#p' "${RUNNER_DIR}/.runner" 2>/dev/null || true)"
 fi
 if [ -n "${REPO_SLUG}" ]; then
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    gh api "repos/${REPO_SLUG}/actions/runners" --jq '.runners[] | "\(.name): \(.status) (busy=\(.busy))"' 2>/dev/null || echo "could not read runner status from GitHub for ${REPO_SLUG}"
+    if RUNNERS="$(gh api "repos/${REPO_SLUG}/actions/runners" --jq '.runners[] | "\(.name): \(.status) (busy=\(.busy))"' 2>/dev/null)"; then
+      [ -n "${RUNNERS}" ] && printf '%s\n' "${RUNNERS}"
+      RUNNER_NAME=""
+      if [ -f "${RUNNER_DIR}/.runner" ]; then
+        RUNNER_NAME="$(sed -n 's#.*"agentName": *"\([^"]*\)".*#\1#p' "${RUNNER_DIR}/.runner" 2>/dev/null | head -n1 || true)"
+      fi
+      RUNNER_NAME="${RUNNER_NAME:-pierless-$(hostname -s 2>/dev/null || echo mac)}"
+      if ! printf '%s\n' "${RUNNERS}" | sed 's/: [^:]*$//' | grep -qxF "${RUNNER_NAME}"; then
+        echo "runner ${RUNNER_NAME} is not registered with GitHub for ${REPO_SLUG} (GitHub removes a runner that is offline for 14 days)"
+        if [ -f "${RUNNER_DIR}/.runner" ]; then
+          echo "fix: rm ${RUNNER_DIR}/.runner, then run pierless install --repo ${REPO_SLUG} again"
+        else
+          echo "fix: run pierless install --repo ${REPO_SLUG}"
+        fi
+        STATUS_EXIT=1
+      fi
+    else
+      echo "could not read runner status from GitHub for ${REPO_SLUG}"
+    fi
   else
     echo "gh not authenticated — skipping GitHub-side status"
   fi
@@ -97,3 +121,5 @@ elif [ "${HOOKED_SHA}" = "${HEAD_SHA}" ]; then
 else
   echo "hooks: differ, last hooked ${HOOKED_SHA} but HEAD is ${HEAD_SHA}"
 fi
+
+exit "${STATUS_EXIT}"
