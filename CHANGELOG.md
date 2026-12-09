@@ -2,6 +2,7 @@
 
 One line per merged change, newest first. No version numbers here. Release notes are the '- ' lines a version adds to this file, so add a new line and never reword or move an old one.
 
+- A rerun of the installer waits for launchd to drop the old runner before it starts it again, instead of failing with "Bootstrap failed: 5", and registers again when GitHub no longer lists the runner. Status names a runner that GitHub dropped, gives the fix and exits non-zero. The installer deletes the runner archive after a good unpack.
 - The test suite runs its files in parallel on every core, and a file that fails after printing a skip line now fails the run. Deploy tests no longer leak a stubbed sleep into later tests, build their git repos once per run, and set the lock wait limit and poll interval (two new test-only settings) instead of looping for real.
 - Each merge that changes the action, its scripts, its templates or its examples is released at once with the next patch number, and v1 moves to it; the first such release holds the ref-lock fetch retry and the unload wait.
 - The gate hook and its settings live only in the runner's .env, which the runner loads on a launchd start and a hand start alike; the plist no longer carries a second copy. Status no longer shows a last-refusal line, because the runner writes the gate's refusal only to the job's log on GitHub.

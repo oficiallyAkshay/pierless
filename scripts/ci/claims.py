@@ -356,12 +356,14 @@ class FileScan(object):
         self.unclassified = []
 
 
-def scan_file(path):
-    """The set of command names one script invokes."""
+def scan_file(path, shared_funcs=frozenset()):
+    """The set of command names one script invokes. shared_funcs are
+    functions a sourced sibling defines (bin/launchd-wait.sh): calls to
+    them are not tools either."""
     with open(path, "r") as fh:
         text = fh.read()
     scan = FileScan(path)
-    funcs = function_names(text)
+    funcs = function_names(text) | set(shared_funcs)
 
     # The interpreter is a dependency too, and the shebang is the one
     # "comment" that runs something.
@@ -480,10 +482,14 @@ def check_runtime_tools(bin_dir, allowlist_path):
     names = sorted(
         f for f in os.listdir(bin_dir) if os.path.isfile(os.path.join(bin_dir, f))
     )
+    shared_funcs = set()
+    for name in names:
+        with open(os.path.join(bin_dir, name), "r") as fh:
+            shared_funcs |= function_names(fh.read())
     found = {}
     used = set()
     for name in names:
-        scan = scan_file(os.path.join(bin_dir, name))
+        scan = scan_file(os.path.join(bin_dir, name), shared_funcs)
         found[name] = sorted(scan.commands | scan.paths)
         used |= scan.commands | scan.paths
         for line, word in scan.unclassified:

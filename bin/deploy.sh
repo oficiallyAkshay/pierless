@@ -254,24 +254,11 @@ extract_plist_value() {
   printf '%s' "${val}"
 }
 
-# wait_until_unloaded TARGET — after a bootout, waits up to
-# PIERLESS_UNLOAD_WAIT seconds for launchd to stop listing TARGET. A
-# running KeepAlive job is still unloading when bootout returns, and a
-# bootstrap in that window fails with "Bootstrap failed: 5". A label that
-# was never loaded is gone already, so this returns at once.
-wait_until_unloaded() {
-  local target="$1" waited=0
-  while launchctl print "${target}" >/dev/null 2>&1; do
-    if [ "${waited}" -ge "${PIERLESS_UNLOAD_WAIT}" ]; then
-      log "hook: ${target} still listed ${waited}s after bootout — bootstrapping anyway"
-      return 0
-    fi
-    sleep 1
-    waited=$((waited + 1))
-  done
-  [ "${waited}" -gt 0 ] && debug "${target} unloaded after ${waited}s"
-  return 0
-}
+# wait_until_unloaded lives in bin/launchd-wait.sh, shared with
+# bin/install-runner.sh. A label still listed after PIERLESS_UNLOAD_WAIT
+# seconds is bootstrapped anyway, and the bootstrap's own result decides.
+# shellcheck source=bin/launchd-wait.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/launchd-wait.sh"
 
 # ensure_plist_log_dirs PLIST — creates the parent directories of a
 # plist's StandardOutPath/StandardErrorPath before it is bootstrapped, so
@@ -323,7 +310,11 @@ run_service_hooks() {
     if [ -f "${src}" ]; then
       log "hook: loading ${fname}"
       launchctl bootout "gui/${uid}/${label}" >> "${LOG}" 2>&1 || true
-      wait_until_unloaded "gui/${uid}/${label}"
+      if ! wait_until_unloaded "gui/${uid}/${label}" "${PIERLESS_UNLOAD_WAIT}"; then
+        log "hook: gui/${uid}/${label} still listed ${UNLOAD_WAITED}s after bootout — bootstrapping anyway"
+      elif [ "${UNLOAD_WAITED}" -gt 0 ]; then
+        debug "gui/${uid}/${label} unloaded after ${UNLOAD_WAITED}s"
+      fi
       ensure_plist_log_dirs "${src}"
       cp "${src}" "${target_dir}/${fname}"
       if ! launchctl bootstrap "gui/${uid}" "${target_dir}/${fname}" >> "${LOG}" 2>&1; then

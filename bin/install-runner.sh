@@ -48,6 +48,9 @@
 # the download/verify/extract flow against a small fixture instead of the
 # real multi-hundred-megabyte tarball. Never set them outside a test.
 #
+# PIERLESS_UNLOAD_WAIT (default 10) is the seconds a rerun waits, after it
+# stops the running runner, for launchd to drop it before starting it again.
+#
 # PIERLESS_TEST_SKIP_PLATFORM_CHECK=1 is a TEST-ONLY override that skips
 # the "refuse on non-arm64" check below entirely, so a test running on a
 # non-arm64 host (e.g. Linux CI) can reach the download/verify step to
@@ -196,13 +199,38 @@ else
 
     tar -xzf "${TARBALL}" -C "${RUNNER_DIR}"
     printf '%s' "${RUNNER_VERSION}" > "${VERSION_MARKER}"
-    log "extracted runner ${RUNNER_VERSION} into ${RUNNER_DIR}"
+    # The archive (about 100 MB) is not needed once it unpacked: the
+    # version marker, not the archive, tells a rerun to skip the download.
+    rm -f "${TARBALL}"
+    log "extracted runner ${RUNNER_VERSION} into ${RUNNER_DIR}; removed ${ASSET_NAME}"
   fi
 fi
 
 # --- 2. Register with GitHub ---------------------------------------------
 CONFIG_ALREADY=0
 [ -f "${RUNNER_DIR}/.runner" ] && CONFIG_ALREADY=1
+
+# GitHub removes a runner that is offline for 14 days, but .runner stays on
+# this Mac, so "already registered" is checked against GitHub's own list.
+# When gh cannot read that list, .runner is trusted as before.
+if [ "${CONFIG_ALREADY}" -eq 1 ]; then
+  REGISTERED_NAME="$(sed -n 's#.*"agentName": *"\([^"]*\)".*#\1#p' "${RUNNER_DIR}/.runner" 2>/dev/null | head -n1 || true)"
+  REGISTERED_NAME="${REGISTERED_NAME:-${RUNNER_NAME}}"
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 \
+    && LISTED_NAMES="$(gh api "repos/${REPO_SLUG}/actions/runners" --jq '.runners[].name' 2>/dev/null)"; then
+    if ! printf '%s\n' "${LISTED_NAMES}" | grep -qxF "${REGISTERED_NAME}"; then
+      if [ "${DRY_RUN}" -eq 1 ]; then
+        plan "${RUNNER_DIR}/.runner names ${REGISTERED_NAME}, which GitHub does not list for ${REPO_SLUG} — would remove .runner and register again"
+      else
+        log "${RUNNER_DIR}/.runner names ${REGISTERED_NAME}, which GitHub does not list for ${REPO_SLUG} — removing it and registering again"
+        rm -f "${RUNNER_DIR}/.runner" "${RUNNER_DIR}/.credentials" "${RUNNER_DIR}/.credentials_rsaparams"
+      fi
+      CONFIG_ALREADY=0
+    fi
+  else
+    log "could not read GitHub's runner list for ${REPO_SLUG} — trusting ${RUNNER_DIR}/.runner"
+  fi
+fi
 
 if [ "${CONFIG_ALREADY}" -eq 1 ]; then
   if [ "${DRY_RUN}" -eq 1 ]; then
@@ -267,8 +295,18 @@ mkdir -p "$(dirname "${INSTALLED_PLIST}")"
 sed -e "s|@@LABEL@@|${LABEL}|g" -e "s|@@RUNNER_DIR@@|${RUNNER_DIR}|g" -e "s|@@LOG@@|${LOG_PATH}|g" -e "s|@@PATH@@|${BAKED_PATH}|g" -e "s|@@HOME@@|${HOME}|g" "${TEMPLATE}" > "${INSTALLED_PLIST}"
 log "rendered plist to ${INSTALLED_PLIST}"
 
+# A rerun stops the running runner first. bootout returns while launchd
+# still lists the job, and a bootstrap in that window fails with
+# "Bootstrap failed: 5", so wait for the label to go before starting it.
+# shellcheck source=bin/launchd-wait.sh
+. "${SCRIPT_DIR}/launchd-wait.sh"
 if launchctl print "gui/$(id -u)/${LABEL}" >/dev/null 2>&1; then
   launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
+  if ! wait_until_unloaded "gui/$(id -u)/${LABEL}" "${PIERLESS_UNLOAD_WAIT:-10}"; then
+    log "${LABEL} still listed ${UNLOAD_WAITED}s after bootout — starting it anyway"
+  elif [ "${UNLOAD_WAITED}" -gt 0 ]; then
+    log "${LABEL} unloaded after ${UNLOAD_WAITED}s"
+  fi
 fi
 launchctl bootstrap "gui/$(id -u)" "${INSTALLED_PLIST}"
 log "loaded LaunchAgent: ${LABEL}"

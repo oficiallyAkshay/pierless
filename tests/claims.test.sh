@@ -183,6 +183,21 @@ assert_exit 1 "$CLAIMS_EXIT" "scanner: an unused allowlist entry fails the claim
 assert_contains "$CLAIMS_STDERR" "zulu is on" "scanner: names the stale entry"
 assert_contains "$CLAIMS_STDERR" "a stale claim" "scanner: says why an unused entry matters"
 
+# A function a sourced sibling in bin/ defines is not a tool either.
+mkdir -p "$fix/shared"
+cat > "$fix/shared/lib.sh" <<'SHARED'
+#!/usr/bin/env bash
+shared_wait() { printf '%s\n' "$1"; }
+SHARED
+cat > "$fix/shared/main.sh" <<'MAIN'
+#!/usr/bin/env bash
+. ./lib.sh
+shared_wait now
+MAIN
+printf 'bash  # base\nenv   # base\n' > "$fix/shared-list.txt"
+run_claims --claim tools --repo-root "$REPO_ROOT" --bin-dir "$fix/shared" --allowlist "$fix/shared-list.txt"
+assert_exit 0 "$CLAIMS_EXIT" "scanner: a call to a function defined in another bin/ file is not a tool"
+
 # A word it cannot place is reported, never skipped.
 mkdir -p "$fix/odd"
 cat > "$fix/odd/odd.sh" <<'ODD'
