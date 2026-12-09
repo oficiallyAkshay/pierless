@@ -68,6 +68,19 @@ change "$r" bin/deploy.sh
 git -C "$r" tag v1
 assert_eq "v1.0.2" "$(next_tag "$r")" "release: the floating v1 tag on HEAD is never the answer"
 
+r="$(repo_at v1.0.1)"
+mkdir -p "$r/examples"
+printf '      - uses: oficiallyAkshay/pierless@%s # v1.0.0\n' "$(printf 'a%.0s' {1..40})" > "$r/examples/deploy.yml"
+git -C "$r" add -A
+git -C "$r" commit -q -m "add example"
+git -C "$r" tag v1.0.2
+sed -e "s/@a*/@$(printf 'b%.0s' {1..40})/" -e 's/v1\.0\.0/v1.0.2/' "$r/examples/deploy.yml" > "$r/examples/deploy.yml.new"
+mv "$r/examples/deploy.yml.new" "$r/examples/deploy.yml"
+git -C "$r" commit -q -am "bump the pin"
+assert_empty "$(next_tag "$r")" "release: a change that only moves the example's pin to the newest release is no release"
+change "$r" examples/deploy.yml
+assert_eq "v1.0.3" "$(next_tag "$r")" "release: any other examples/ change beside a pin bump is still a release"
+
 r="$(repo_at v1.0.9)"
 git -C "$r" tag v1.0.10 HEAD
 change "$r" bin/deploy.sh

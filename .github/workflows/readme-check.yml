@@ -1,19 +1,20 @@
 # .github/workflows/readme-check.yml — written by `readmerlin init-workflow`;
 # hardened to this repo's own workflow bar (permissions, pins, concurrency,
 # persist-credentials, timeout), same rules as ci.yml and release.yml.
+# The push and pull request runs moved into ci.yml's `readme` job, inside
+# the required `ci` gate; this file keeps only the weekly run, which
+# catches a link that broke outside this repo with no push here.
 name: readme check
 
 on:
-  push:
-  pull_request:
   schedule:
     - cron: "0 9 * * 1"
 
 permissions: {}
 
 concurrency:
-  group: readme-check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: readme-check
+  cancel-in-progress: false
 
 jobs:
   readmerlin:

@@ -1,11 +1,12 @@
-# .github/workflows/ci.yml — three jobs in parallel behind one gate; see
+# .github/workflows/ci.yml — four jobs in parallel behind one gate; see
 # CONTRIBUTING.md's "What CI runs" table. `checks` runs the pre-commit
 # hooks a contributor's commit runs, from the same .pre-commit-config.yaml
 # (shellcheck, markdown lint, zizmor), then verifies every `uses:` is
 # pinned, then gitleaks over the whole history, then actionlint. `tests`
 # runs the suite on macOS and lints the rendered launchd plist.
 # `coverage` is the Linux run of the same suite, traced, and pushes the
-# badge on a merge to main. `ci` is the only
+# badge on a merge to main. `readme` runs readmerlin over the README and
+# the docs. `ci` is the only
 # context branch protection asks for. Every action is pinned by full
 # commit SHA. Coverage is computed locally by
 # scripts/ci/coverage-check.py — no Codecov, no upload, no external token.
@@ -111,6 +112,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # tests/examples.test.sh compares the README and example pins
+          # with the newest release tag, which needs the tags.
+          fetch-depth: 0
           persist-credentials: false
       - run: bash tests/run.sh
       - name: Render and lint the launchd template
@@ -215,6 +219,25 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic ${auth}" \
             push --force "https://github.com/${REPO}.git" HEAD:coverage
 
+  # readmerlin over the README and every docs page, inside the gate so a
+  # red README check blocks the merge. readme-check.yml keeps only the
+  # weekly run, which catches a link that broke with no push here.
+  readme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oficiallyAkshay/readmerlin@df3c48aac7de0d30b21a0617e850c884731052b1 # v1.1.0
+        with:
+          # Every count badge is a shell command in readmerlin.json; without
+          # this the check reads their output but never runs them, so a
+          # badge could drift from the code it claims to count.
+          exec: "true"
+
   # The single context branch protection requires. Every check above feeds
   # it, so the ruleset never has to be edited again when a job is added —
   # only this job's `needs:` (tests/workflow.test.sh fails if one is
@@ -222,7 +245,7 @@ jobs:
   # reach the gate at all; without it the gate would be skipped too, and a
   # skipped required check reads as green to GitHub.
   ci:
-    needs: [checks, tests, coverage]
+    needs: [checks, tests, coverage, readme]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
