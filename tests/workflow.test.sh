@@ -70,4 +70,23 @@ else
   fail "coverage: make coverage uses CI's total bar (ci [$ci_total], Makefile [$make_total])"
 fi
 
+# The coverage job already runs the whole suite on Linux, so no other job
+# may run it on Linux again: a second Linux run costs runner minutes and
+# catches nothing the traced run does not. A job counts as Linux when its
+# block names ubuntu anywhere (runs-on or a matrix entry).
+linux_suite_jobs=""
+for id in $job_ids; do
+  block="$(job_block "$id")"
+  if printf '%s' "$block" | grep -q 'tests/run.sh' && printf '%s' "$block" | grep -q 'ubuntu'; then
+    linux_suite_jobs="$linux_suite_jobs $id"
+  fi
+done
+assert_eq " coverage" "$linux_suite_jobs" "workflow: only the coverage job runs the suite on Linux"
+
+if job_block coverage | grep -qE '^    if:'; then
+  fail "workflow: the coverage job runs on every event (it has a job-level if:)"
+else
+  pass "workflow: the coverage job runs on every event"
+fi
+
 test_summary_and_exit

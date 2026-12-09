@@ -3,9 +3,9 @@
 # hooks a contributor's commit runs, from the same .pre-commit-config.yaml
 # (shellcheck, markdown lint, zizmor), then verifies every `uses:` is
 # pinned, then gitleaks over the whole history, then actionlint. `tests`
-# runs the suite on Linux and macOS, and the
-# macOS leg alone lints the rendered launchd plist. `coverage` traces the
-# same suite and pushes the badge on a merge to main. `ci` is the only
+# runs the suite on macOS and lints the rendered launchd plist.
+# `coverage` is the Linux run of the same suite, traced, and pushes the
+# badge on a merge to main. `ci` is the only
 # context branch protection asks for. Every action is pinned by full
 # commit SHA. Coverage is computed locally by
 # scripts/ci/coverage-check.py — no Codecov, no upload, no external token.
@@ -100,12 +100,11 @@ jobs:
           # directly. See Makefile's lint target for the same note.
           ./actionlint .github/workflows/*.yml
 
+  # macOS only: the coverage job below runs the same suite on Linux, and
+  # a failing test fails it, so a second Linux run would only spend
+  # runner minutes (tests/workflow.test.sh holds this).
   tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -116,7 +115,6 @@ jobs:
       - run: bash tests/run.sh
       - name: Render and lint the launchd template
         # plutil is macOS-only, and so is everything the plist drives.
-        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           sed \

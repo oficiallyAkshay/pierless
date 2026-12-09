@@ -21,8 +21,8 @@ Every check runs in parallel on each PR; a typical run finishes in under two min
 | Check | Runs on | Blocks merge |
 | --- | --- | --- |
 | checks: the pre-commit hooks (shellcheck at `--severity=error`, markdown lint, zizmor over every workflow file), then pinact verifies every `uses:` is pinned, then gitleaks over the whole history and actionlint over every workflow file | Linux | yes |
-| tests: gate, deploy script, installer dry-run, workflow shape; the macOS leg also renders the launchd definition and lints it | Linux and macOS | yes |
-| coverage: bash line tracing over the test run, total lines at 100 percent, changed lines at or above 90 percent on a pull request, badge published on main | Linux | yes |
+| tests: gate, deploy script, installer dry-run, workflow shape; it also renders the launchd definition and lints it | macOS | yes |
+| coverage: the Linux run of the same suite under bash line tracing (a failing test fails it), total lines at 100 percent, changed lines at or above 90 percent on a pull request, badge published on main | Linux | yes |
 | `ci` gate: passes only when every check above reports success | Linux | yes, and it is the only check merge asks for |
 
 The checks above feed the gate, which fails on any one of them that is red, skipped or cancelled. That is why the branch rule names one context and not the whole list: a check added later is covered the moment it is wired into the gate's `needs:`, and `tests/workflow.test.sh` fails if one is left out.
