@@ -41,6 +41,9 @@
 #   PIERLESS_TRIGGER         default manual. Logged only.
 #   PIERLESS_STDOUT          "1" mirrors every log line to stdout too.
 #   PIERLESS_DEBUG           "1" logs every decision, one line each.
+#   PIERLESS_LOCK_WAIT_LIMIT default 600, and PIERLESS_LOCK_POLL default 5:
+#                             seconds to wait for a held lock, and between
+#                             checks. For tests; leave them unset.
 #   PIERLESS_DRY_RUN         "1" (or the --dry-run argument) changes nothing:
 #                             no fetch, lock, stash, hook, launchctl call or
 #                             log file. Prints one "plan:" line per step to
@@ -542,6 +545,8 @@ LOCK_PID_FILE="${LOCK_DIR}/pid"
 LOCK_BREAK_DIR="${LOCK_DIR}.break"
 LOCK_ACQUIRED=0
 LOCK_WAITED=0
+LOCK_WAIT_LIMIT="${PIERLESS_LOCK_WAIT_LIMIT:-600}"
+LOCK_POLL="${PIERLESS_LOCK_POLL:-5}"
 STALE_MSG=""
 # lock_is_stale — 0 and sets STALE_MSG when the lock's owner is gone.
 lock_is_stale() {
@@ -608,12 +613,12 @@ until mkdir "${LOCK_DIR}" 2>/dev/null; do
     fi
     continue
   fi
-  if [ "${LOCK_WAITED}" -ge 600 ]; then
+  if [ "${LOCK_WAITED}" -ge "${LOCK_WAIT_LIMIT}" ]; then
     log "another deploy has held the lock for 10 minutes — refusing"
     exit 3
   fi
-  sleep 5
-  LOCK_WAITED=$((LOCK_WAITED + 5))
+  sleep "${LOCK_POLL}"
+  LOCK_WAITED=$((LOCK_WAITED + LOCK_POLL))
 done
 LOCK_ACQUIRED=1
 echo "$$" > "${LOCK_PID_FILE}"
