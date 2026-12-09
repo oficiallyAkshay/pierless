@@ -57,7 +57,7 @@
 #
 # GITHUB_OUTPUT (when set) gets: log_path and state_dir (the paths this run
 # uses, so the action never works them out again), deployed=true|false,
-# commits=N.
+# commits=N, and, when a deploy moved the checkout, from_sha and to_sha.
 #
 # Defaults shared with the other scripts and action.yml are in bin/defaults.sh.
 #
