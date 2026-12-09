@@ -8,7 +8,10 @@
 # the pushed commits, so a fix never waits on a later merge: a change to
 # what a consumer's `uses:` runs (action.yml, bin/, templates/) or copies
 # (examples/) is due the next patch number; docs, tests, CI and the
-# changelog alone are not.
+# changelog alone are not. A line that only moves this action's own pin
+# (`oficiallyAkshay/pierless@<commit>`) is no release either: the pin is
+# bumped after each release, and a bump that released again would leave
+# the pin one release behind for ever.
 set -euo pipefail
 
 newest_v1() { grep -E -m 1 '^v1\.[0-9]+\.[0-9]+$' || true; }
@@ -25,7 +28,7 @@ if [ -z "$newest" ]; then
   exit 0
 fi
 
-if [ -n "$(git diff --name-only "$newest" HEAD -- action.yml bin templates examples)" ]; then
+if [ -n "$(git diff --name-only -I 'oficiallyAkshay/pierless@[0-9a-f]{40}' "$newest" HEAD -- action.yml bin templates examples)" ]; then
   patch="${newest##*.}"
   printf '%s.%s\n' "${newest%.*}" "$((patch + 1))"
 fi

@@ -23,6 +23,7 @@ Every check runs in parallel on each PR; a typical run finishes in under two min
 | checks: the pre-commit hooks (shellcheck at `--severity=error`, markdown lint, zizmor over every workflow file), then pinact verifies every `uses:` is pinned, then gitleaks over the whole history and actionlint over every workflow file | Linux | yes |
 | tests: gate, deploy script, installer dry-run, workflow shape; it also renders the launchd definition and lints it | macOS | yes |
 | coverage: the Linux run of the same suite under bash line tracing (a failing test fails it), total lines at 100 percent, changed lines at or above 90 percent on a pull request, badge published on main | Linux | yes |
+| readme: readmerlin over the README and every docs page; it runs the count-source commands in `readmerlin.json` too, so a stale badge fails the same way a broken link does | Linux | yes |
 | `ci` gate: passes only when every check above reports success | Linux | yes, and it is the only check merge asks for |
 
 The checks above feed the gate, which fails on any one of them that is red, skipped or cancelled. That is why the branch rule names one context and not the whole list: a check added later is covered the moment it is wired into the gate's `needs:`, and `tests/workflow.test.sh` fails if one is left out.
@@ -31,7 +32,7 @@ The hooks in that first row are the ones your own commit runs, read from `.pre-c
 
 The macOS leg is the only one that touches launchd, and only in dry-run. Nothing in CI registers a runner or talks to a real repo.
 
-Two workflows sit outside the gate. `readme-check.yml` runs readmerlin against the README and every docs page on every push, pull request and a weekly schedule; it runs the count-source commands in `readmerlin.json` too, so a stale badge fails the same way a broken link does. `dependabot-auto-merge.yml` arms `gh pr merge --auto --rebase` on every Dependabot pull request; the `ci` gate above still has to pass before GitHub merges anything, so this only removes the wait for a human to click merge on a routine action bump.
+Two workflows sit outside the gate. `readme-check.yml` runs the same readmerlin check once a week, to catch a link that broke with no push here. `dependabot-auto-merge.yml` arms `gh pr merge --auto --rebase` on every Dependabot pull request; the `ci` gate above still has to pass before GitHub merges anything, so this only removes the wait for a human to click merge on a routine action bump.
 
 ## Test plan a change must satisfy
 

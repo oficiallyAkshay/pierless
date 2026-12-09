@@ -57,4 +57,22 @@ esac
 grep -Eq '^ *- uses: oficiallyAkshay/pierless@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$' "$HERE/../examples/deploy.yml"
 assert_true "$?" "deploy example: action pinned to a full commit with its release tag"
 
+# The README and the example pin the newest release, so a reader who copies
+# either gets the latest fixes. After each release this fails until both
+# pins move to it. The newest tag is the newest v1.Y.Z tag not on HEAD, so
+# the release commit itself, which cannot name its own commit, still passes.
+REPO="$HERE/.."
+newest="$(git -C "$REPO" tag --list --sort=-version:refname 'v1.*' \
+  | grep -E '^v1\.[0-9]+\.[0-9]+$' \
+  | grep -vxF -f <(git -C "$REPO" tag --points-at HEAD; echo ' ') | head -n 1)"
+if [ -z "$newest" ]; then
+  fail "pins: the checkout has a v1.Y.Z release tag to compare with (none; fetch the tags)"
+else
+  newest_sha="$(git -C "$REPO" rev-parse "${newest}^{commit}")"
+  for f in README.md examples/deploy.yml; do
+    pin="$(grep -oE 'oficiallyAkshay/pierless@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+' "$REPO/$f" | head -n 1)"
+    assert_eq "oficiallyAkshay/pierless@${newest_sha} # ${newest}" "$pin" "pins: $f pins the newest release, $newest, by its commit"
+  done
+fi
+
 test_summary_and_exit
