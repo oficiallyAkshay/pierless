@@ -37,6 +37,7 @@ pierless turns a GitHub self-hosted runner into a deploy-only agent for one Mac:
 Use it when:
 
 - Your Mac already runs a GitHub Actions self-hosted runner for a private repo.
+- The Mac stays signed in to its user account. The runner is a LaunchAgent: it starts when that user logs in, not when the Mac boots. On a Mac with no one at it, turn on automatic login (System Settings, Users & Groups) so a restart brings the runner back.
 - You want a merge to reach it in seconds, without opening a port or keeping a deploy key.
 - A stuck deploy should heal itself, not page you.
 
@@ -46,7 +47,14 @@ Look elsewhere when:
 - You deploy containers across a fleet of servers: [basecamp/kamal](https://github.com/basecamp/kamal) fits that shape.
 - You want the runner and the gate built for you, with nothing to script: pierless is the script.
 
-Install it by cloning this repo onto the Mac and running its install command, which registers the runner and puts the gate outside every checkout so no branch can edit it. Add `oficiallyAkshay/pierless@e5926c7a2dd1eeb5bfbb96bff61a83dd4e9e8cd8 # v1.0.2` to your own deploy workflow next; every option is documented in `action.yml`, and `examples/deploy.yml` shows the common ones. The full commit pins the code your Mac runs, so a moved tag changes nothing. Turn on Dependabot for GitHub Actions in your own repository (a `github-actions` entry in `.github/dependabot.yml`), and each new pierless release reaches you as a pull request to review.
+Install it by cloning this repo onto the Mac. Preview the install first; the dry run changes nothing and prints each step:
+
+```sh
+bin/pierless dry-run --repo <owner/name>
+bin/pierless install --repo <owner/name>
+```
+
+The install registers the runner and puts the gate outside every checkout so no branch can edit it. Add `oficiallyAkshay/pierless@e5926c7a2dd1eeb5bfbb96bff61a83dd4e9e8cd8 # v1.0.2` to your own deploy workflow next; every option is documented in `action.yml`, and `examples/deploy.yml` shows the common ones. The full commit pins the code your Mac runs, so a moved tag changes nothing. Turn on Dependabot for GitHub Actions in your own repository (a `github-actions` entry in `.github/dependabot.yml`), and each new pierless release reaches you as a pull request to review.
 
 ## How it compares
 
