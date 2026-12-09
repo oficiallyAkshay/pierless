@@ -8,6 +8,10 @@
 #   PIERLESS_REPO            required. Path to the git checkout to deploy.
 #   PIERLESS_BRANCH          default main. Branch to track and fast-forward to.
 #   PIERLESS_LOG             default $HOME/.pierless/deploy.log
+#   PIERLESS_RUNNER_LOG      the runner's launchd log; the installer sets it in
+#                             the runner's .env. Unset leaves it alone.
+#                             This log and PIERLESS_LOG, once past 5 MB, are
+#                             copied to <log>.1 (the one old copy) and emptied.
 #   PIERLESS_LOCK_DIR        default $HOME/.pierless/lock
 #   PIERLESS_STATE_DIR       default $HOME/.pierless. Holds last-hooked-sha,
 #                             the SHA whose hooks + prune last finished (see
@@ -25,7 +29,7 @@
 #                             after any pull that moved HEAD, and again on a
 #                             run that resumes unfinished hooks; unset skips.
 #   PIERLESS_PRUNE_WORKTREES true (default) or false.
-#   PIERLESS_SELF_LABEL      default pierless.runner. A plist named for this
+#   PIERLESS_SELF_LABEL      default the runner's label. A plist named for this
 #                             label is never loaded/unloaded from in here.
 #   PIERLESS_UNLOAD_WAIT     default 10. Seconds a changed plist's reload
 #                             waits, after its bootout, for launchd to stop
@@ -51,13 +55,18 @@
 #                             git ls-remote; if its commit is not already in
 #                             the checkout, behind/ahead print as unknown.
 #
-# GITHUB_OUTPUT (when set) gets: deployed=true|false, commits=N.
+# GITHUB_OUTPUT (when set) gets: log_path and state_dir (the paths this run
+# uses, so the action never works them out again), deployed=true|false,
+# commits=N.
+#
+# Defaults shared with the other scripts and action.yml are in bin/defaults.sh.
 #
 # Exit codes: 0 up to date or deployed clean; 2 a hook failed (every other
 # hook and the prune still ran first); 3 lock held by a live owner past
 # 600s; 4 refused — diverged, a fast-forward that should have worked
 # didn't (parked edits, if any, are popped straight back first), or the
-# stash push itself failed; 5 fetch failed; 64 bad configuration.
+# stash push itself failed; 5 fetch failed; 64 bad configuration (also
+# when origin has no PIERLESS_BRANCH).
 #
 # Safety: never force-pushes or resets. The working tree is left alone
 # until we already know a fast-forward is about to happen — up to date,
@@ -80,6 +89,9 @@
 
 set -uo pipefail
 
+# shellcheck source=bin/defaults.sh
+. "$(dirname "${BASH_SOURCE[0]}")/defaults.sh"
+
 ts() { date '+%Y-%m-%dT%H:%M:%S%z'; }
 
 # --- Configuration ---------------------------------------------------------
@@ -96,8 +108,12 @@ dry() { [ "${DRY_RUN}" = "1" ]; }
 if dry; then
   LOG=/dev/null
 else
-  LOG="${PIERLESS_LOG:-${HOME}/.pierless/deploy.log}"
+  LOG="${PIERLESS_LOG:-${PIERLESS_DEFAULT_DIR}/deploy.log}"
   mkdir -p "$(dirname "${LOG}")" 2>/dev/null || true
+fi
+PIERLESS_STATE_DIR="${PIERLESS_STATE_DIR:-${PIERLESS_DEFAULT_DIR}}"
+if ! dry && [ -n "${GITHUB_OUTPUT:-}" ]; then
+  printf 'log_path=%s\nstate_dir=%s\n' "${LOG}" "${PIERLESS_STATE_DIR}" >> "${GITHUB_OUTPUT}"
 fi
 
 log() {
@@ -135,13 +151,12 @@ git -C "${REPO}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
 PIERLESS_TRIGGER="${PIERLESS_TRIGGER:-manual}"
 log "trigger=${PIERLESS_TRIGGER} repo=${REPO}"
 
-LOCK_DIR="${PIERLESS_LOCK_DIR:-${HOME}/.pierless/lock}"
-PIERLESS_SELF_LABEL="${PIERLESS_SELF_LABEL:-pierless.runner}"
+LOCK_DIR="${PIERLESS_LOCK_DIR:-${PIERLESS_DEFAULT_DIR}/lock}"
+PIERLESS_SELF_LABEL="${PIERLESS_SELF_LABEL:-${PIERLESS_RUNNER_LABEL}}"
 PIERLESS_UNLOAD_WAIT="${PIERLESS_UNLOAD_WAIT:-10}"
 PIERLESS_PRUNE_WORKTREES="${PIERLESS_PRUNE_WORKTREES:-true}"
 BRANCH="${PIERLESS_BRANCH:-main}"
 
-PIERLESS_STATE_DIR="${PIERLESS_STATE_DIR:-${HOME}/.pierless}"
 HOOK_MARKER_FILE="${PIERLESS_STATE_DIR}/last-hooked-sha"
 LAST_HOOKED_SHA=""
 if [ -f "${HOOK_MARKER_FILE}" ]; then
@@ -354,7 +369,7 @@ prune_worktrees() {
     log "worktree prune SKIPPED — gh not on PATH, cannot confirm a branch's PR merged"
     return
   fi
-  local pruned=0 skipped=0
+  local pruned=0 skipped=0 merged="" merged_read=0
   local wt br wt_base lock_file merged_pr tip
   while IFS= read -r line; do
     case "${line}" in
@@ -373,7 +388,16 @@ prune_worktrees() {
           elif [ -d "${wt}" ] && (cd "${wt}" && [ -z "$(git status --porcelain 2>/dev/null)" ]); then
             # Only a merged PR whose head is this branch's tip counts: a reused name has other heads.
             tip=$(git -C "${REPO}" rev-parse "refs/heads/${br}")
-            merged_pr=$(gh pr list --head "${br}" --state merged --json number,headRefOid --jq '.[] | "\(.number) \(.headRefOid)"' 2>>"${LOG}" | awk -v t="${tip}" '$2 == t { print $1; exit }')
+            # One lookup per run, read only once a worktree needs it. A merged
+            # branch loses its origin ref at the merge, and that merge's own
+            # deploy prunes it, so the newest merged pull requests suffice.
+            if [ "${merged_read}" = 0 ]; then
+              merged_read=1
+              merged=$(gh pr list --state merged --limit 200 --json number,headRefName,headRefOid \
+                --jq '.[] | "\(.number) \(.headRefName) \(.headRefOid)"' 2>>"${LOG}" < /dev/null) \
+                || { log "worktree prune: gh pr list failed — keeping every worktree"; merged=""; }
+            fi
+            merged_pr=$(printf '%s\n' "${merged}" | awk -v b="${br}" -v t="${tip}" '$2 == b && $3 == t { print $1; exit }')
             if [ -z "${merged_pr}" ]; then
               log "worktree SKIP ${wt} (${br}) — clean but no merged PR found, keeping"
               skipped=$((skipped + 1))
@@ -446,7 +470,10 @@ decide() {
 if dry; then
   cd "${REPO}" || { log "FATAL: cannot cd to ${REPO}"; exit 64; }
   export GIT_OPTIONAL_LOCKS=0   # git status must not refresh the index
-  REMOTE_SHA=$(git ls-remote origin "refs/heads/${BRANCH}" 2>/dev/null | cut -f1)
+  remote_rc=0
+  remote_line=$(git ls-remote --exit-code origin "refs/heads/${BRANCH}" 2>/dev/null) || remote_rc=$?
+  [ "${remote_rc}" = 2 ] && refuse "origin/${BRANCH} not found"
+  REMOTE_SHA=$(printf '%s' "${remote_line}" | cut -f1)
   PARKED_FILES="$(git status --porcelain 2>/dev/null | cut -c4-)"
   PARKED_COUNT=0
   [ -n "${PARKED_FILES}" ] && PARKED_COUNT=$(printf '%s\n' "${PARKED_FILES}" | grep -c .)
@@ -613,6 +640,23 @@ until mkdir "${LOCK_DIR}" 2>/dev/null; do
 done
 LOCK_ACQUIRED=1
 echo "$$" > "${LOCK_PID_FILE}"
+
+# rotate_log FILE — a FILE past PIERLESS_LOG_MAX_BYTES is copied over FILE.1
+# and emptied. Emptied, not moved: launchd keeps the runner's log open and
+# would go on writing to the moved file. Run under the lock, so two deploys
+# never rotate one file at once.
+rotate_log() {
+  local size
+  [ -f "$1" ] || return 0
+  # GNU stat first, as in dir_age.
+  size="$(stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null || echo 0)"
+  case "${size}" in *[!0-9]*|"") return 0 ;; esac
+  [ "${size}" -gt "${PIERLESS_LOG_MAX_BYTES}" ] || return 0
+  cp -f "$1" "$1.1" 2>/dev/null && : > "$1"
+  log "log: $1 passed ${PIERLESS_LOG_MAX_BYTES} bytes — old copy kept at $1.1"
+}
+rotate_log "${LOG}"
+[ -n "${PIERLESS_RUNNER_LOG:-}" ] && rotate_log "${PIERLESS_RUNNER_LOG}"
 [ "${LOCK_WAITED}" -gt 0 ] && log "lock waited ${LOCK_WAITED}s"
 debug "lock acquired at ${LOCK_DIR}"
 
@@ -657,6 +701,8 @@ if [ "${fetch_ec}" -ne 0 ]; then
   fi
 fi
 debug "fetch --prune origin OK"
+git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}" >/dev/null \
+  || refuse "origin/${BRANCH} not found"
 
 # --- Decide BEFORE touching anything whether a pull is needed, then heal -
 decide "origin/${BRANCH}"

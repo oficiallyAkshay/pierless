@@ -708,6 +708,7 @@ assert_contains "$INSTALL_STDOUT" "does not show state = running" "verify catche
 nogate_dir="$(new_tmpdir)/no-gate-copy/bin"
 mkdir -p "$nogate_dir"
 cp "$INSTALLER" "$nogate_dir/install-runner.sh"
+cp "$(dirname "$INSTALLER")/defaults.sh" "$nogate_dir/defaults.sh"
 chmod +x "$nogate_dir/install-runner.sh"
 out="$(mktemp)"; err="$(mktemp)"
 bash "$nogate_dir/install-runner.sh" --repo owner/repo --dry-run >"$out" 2>"$err"

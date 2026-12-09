@@ -259,20 +259,8 @@ git -C "$HOST" worktree add -q -b feature-merged "$wt_merged" >/dev/null 2>&1
 git -C "$HOST" worktree add -q -b feature-open "$wt_open" >/dev/null 2>&1
 merged_tip="$(git -C "$HOST" rev-parse feature-merged)"
 stub_bin gh '
-case "$1" in
-  pr)
-    head=""
-    prev=""
-    for a in "$@"; do
-      if [ "$prev" = "--head" ]; then head="$a"; fi
-      prev="$a"
-    done
-    case "$head" in
-      feature-merged) echo "42 '"$merged_tip"'" ;;
-      *) echo "" ;;
-    esac
-    exit 0
-    ;;
+case "$1 $2" in
+  "pr list") echo "42 feature-merged '"$merged_tip"'"; exit 0 ;;
   *) exit 1 ;;
 esac
 '
@@ -302,6 +290,21 @@ else
   fail "worktree prune: open local branch kept (was deleted)"
 fi
 
+# --- worktree prune: one merged-pull-request lookup per run, however many worktrees ---
+new_fixture
+push_commit_from_dev "worktree-count commit"
+count_dir="$(new_tmpdir)"
+for n in 1 2 3 4; do
+  git -C "$HOST" worktree add -q -b "feature-count-$n" "$count_dir/wt-$n" >/dev/null 2>&1
+done
+count_tip="$(git -C "$HOST" rev-parse feature-count-2)"
+stub_bin gh 'echo "$*" >> "'"$count_dir"'/gh-calls"; echo "5 feature-count-2 '"$count_tip"'"; exit 0'
+run_deploy env
+assert_exit 0 "$DEPLOY_EXIT" "worktree prune, four worktrees: exits 0"
+assert_eq "1" "$(grep -c '^pr list' "$count_dir/gh-calls" 2>/dev/null)" "worktree prune, four worktrees: one gh pr list call"
+assert_contains "$DEPLOY_LOG" "(feature-count-2, merged PR #5)" "worktree prune, four worktrees: the merged one is pruned"
+assert_contains "$DEPLOY_LOG" "pruned=1 skipped=3" "worktree prune, four worktrees: the other three are kept"
+
 # --- worktree prune: reused name (other head), failed query, empty query all keep ---
 new_fixture
 push_commit_from_dev "worktree-reuse commit"
@@ -309,14 +312,12 @@ wt_reuse="$(new_tmpdir)/wt-reuse"
 wt_qfail="$(new_tmpdir)/wt-qfail"
 git -C "$HOST" worktree add -q -b feature-reuse "$wt_reuse" >/dev/null 2>&1
 git -C "$HOST" worktree add -q -b feature-qfail "$wt_qfail" >/dev/null 2>&1
-stub_bin gh '
-case "$*" in
-  *feature-reuse*) echo "7 0000000000000000000000000000000000000000" ;;
-  *feature-qfail*) echo "gh: boom" >&2; exit 1 ;;
-esac
-exit 0
-'
+stub_bin gh 'echo "7 feature-reuse 0000000000000000000000000000000000000000"; exit 0'
 run_deploy env
+push_commit_from_dev "worktree-qfail commit"
+stub_bin gh 'echo "8 feature-qfail '"$(git -C "$HOST" rev-parse feature-qfail)"'"; echo "gh: boom" >&2; exit 1'
+run_deploy env
+assert_contains "$DEPLOY_LOG" "gh pr list failed" "worktree prune, failed query: log names the failed lookup"
 assert_exit 0 "$DEPLOY_EXIT" "worktree prune, other head / failed query: exits 0"
 for kept in "$wt_reuse" "$wt_qfail"; do
   if [ -d "$kept" ]; then
@@ -338,7 +339,7 @@ new_fixture
 push_commit_from_dev "worktree-prunefail commit"
 wt_prunefail="$(new_tmpdir)/wt-prunefail"
 git -C "$HOST" worktree add -q -b feature-prunefail "$wt_prunefail" >/dev/null 2>&1
-stub_bin gh 'echo "99 '"$(git -C "$HOST" rev-parse feature-prunefail)"'"; exit 0'
+stub_bin gh 'echo "99 feature-prunefail '"$(git -C "$HOST" rev-parse feature-prunefail)"'"; exit 0'
 prunefail_git="$(fake_git_failing '*worktree remove*')"
 run_deploy env PATH="$prunefail_git:$PATH"
 assert_exit 0 "$DEPLOY_EXIT" "worktree prune, remove fails: exits 0 (non-fatal, just skipped)"

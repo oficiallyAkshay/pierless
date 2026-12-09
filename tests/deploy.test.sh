@@ -379,4 +379,45 @@ run_deploy env PIERLESS_PRUNE_WORKTREES=false PIERLESS_DEBUG=1
 assert_exit 0 "$DEPLOY_EXIT" "prune skipped: exits 0"
 assert_contains "$DEPLOY_LOG" "skipping prune" "prune skipped: log names the prune step"
 
+# --- no origin/<branch>: refused by name, never read as diverged ---
+new_fixture
+run_deploy env PIERLESS_BRANCH=nosuch
+assert_exit 64 "$DEPLOY_EXIT" "missing branch: exits 64"
+assert_contains "$DEPLOY_STDERR" "origin/nosuch not found" "missing branch: names the missing branch"
+assert_not_contains "$DEPLOY_LOG" "DIVERGED" "missing branch: not logged as diverged"
+DEPLOY_ARGS=--dry-run run_deploy env PIERLESS_BRANCH=nosuch
+assert_exit 64 "$DEPLOY_EXIT" "missing branch, dry run: exits 64"
+assert_contains "$DEPLOY_STDERR" "origin/nosuch not found" "missing branch, dry run: names the missing branch"
+
+# --- a log past 5 MB keeps one old copy and starts a new file ---
+new_fixture
+logs="$(new_tmpdir)"
+head -c 5242881 /dev/zero > "$logs/deploy.log"
+head -c 5242881 /dev/zero > "$logs/runner.log"
+echo "older copy" > "$logs/deploy.log.1"
+run_deploy env PIERLESS_LOG="$logs/deploy.log" PIERLESS_RUNNER_LOG="$logs/runner.log"
+assert_exit 0 "$DEPLOY_EXIT" "log rotation: exits 0"
+for f in deploy.log runner.log; do
+  [ "$(wc -c < "$logs/$f.1" | tr -d ' ')" -ge 5242881 ]
+  assert_true "$?" "log rotation: $f.1 is the old copy"
+  [ "$(wc -c < "$logs/$f" | tr -d ' ')" -lt 4096 ]
+  assert_true "$?" "log rotation: $f starts again"
+done
+assert_contains "$(cat "$logs/deploy.log")" "up to date" "log rotation: this run's lines go to the new deploy.log"
+[ ! -e "$logs/deploy.log.2" ] && [ ! -e "$logs/runner.log.2" ]
+assert_true "$?" "log rotation: only one old copy is kept"
+old_copy="$(cksum < "$logs/deploy.log.1")"
+run_deploy env PIERLESS_LOG="$logs/deploy.log" PIERLESS_RUNNER_LOG="$logs/runner.log"
+assert_eq "$old_copy" "$(cksum < "$logs/deploy.log.1")" "log rotation: a log under the limit is left alone"
+
+# --- the paths it used are outputs the action reads ---
+new_fixture
+run_deploy env
+assert_contains "$(gh_output_value log_path)" "/" "outputs: log_path is set"
+assert_eq "$DEPLOY_STATE_DIR" "$(gh_output_value state_dir)" "outputs: state_dir is the folder this run used"
+out_home="$(new_tmpdir)"
+run_deploy env HOME="$out_home" PIERLESS_LOG= PIERLESS_STATE_DIR=
+assert_eq "$out_home/.pierless/deploy.log" "$(gh_output_value log_path)" "outputs: default log_path is under HOME"
+assert_eq "$out_home/.pierless" "$(gh_output_value state_dir)" "outputs: default state_dir is under HOME"
+
 test_summary_and_exit

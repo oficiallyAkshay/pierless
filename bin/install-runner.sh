@@ -75,16 +75,19 @@ set -euo pipefail
 RUNNER_VERSION="${PIERLESS_TEST_RUNNER_VERSION:-2.337.0}"
 RUNNER_SHA256="${PIERLESS_TEST_RUNNER_SHA256:-5a2cd92908a93d7276a194e1de6008099f3e7946f3f8e14aa7a1a7b4a31fdec2}"
 
+# shellcheck source=bin/defaults.sh
+. "$(dirname "${BASH_SOURCE[0]}")/defaults.sh"
+
 DRY_RUN=0
 REPO_SLUG=""
-RUNNER_DIR="${HOME:-$PWD}/.pierless/runner"
+RUNNER_DIR="${PIERLESS_DEFAULT_DIR}/runner"
 RUNNER_NAME="pierless-$(hostname -s 2>/dev/null || echo mac)"
 LABELS="pierless"
 WORKFLOW="deploy.yml"
 BRANCH="main"
 JOB="deploy"
 BAKED_PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-LABEL="pierless.runner"
+LABEL="${PIERLESS_RUNNER_LABEL}"
 INSTALLED_PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -269,9 +272,10 @@ else
   chmod 0755 "${HOOK_DEST}"
   TMP_ENV="$(mktemp)"
   if [ -f "${ENV_FILE}" ]; then
-    grep -vE '^(ACTIONS_RUNNER_HOOK_JOB_STARTED|PIERLESS_ALLOWED_WORKFLOW_REF|PIERLESS_ALLOWED_REPOSITORY|PIERLESS_ALLOWED_REF|PIERLESS_ALLOWED_JOB)=' "${ENV_FILE}" > "${TMP_ENV}" || true
+    grep -vE '^(ACTIONS_RUNNER_HOOK_JOB_STARTED|PIERLESS_ALLOWED_WORKFLOW_REF|PIERLESS_ALLOWED_REPOSITORY|PIERLESS_ALLOWED_REF|PIERLESS_ALLOWED_JOB|PIERLESS_RUNNER_LOG)=' "${ENV_FILE}" > "${TMP_ENV}" || true
   fi
-  printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=%s\nPIERLESS_ALLOWED_WORKFLOW_REF=%s\nPIERLESS_ALLOWED_REPOSITORY=%s\nPIERLESS_ALLOWED_REF=%s\nPIERLESS_ALLOWED_JOB=%s\n' "${HOOK_DEST}" "${ALLOWED_WORKFLOW_REF}" "${REPO_SLUG}" "${ALLOWED_REF}" "${JOB}" >> "${TMP_ENV}"
+  # PIERLESS_RUNNER_LOG: every job gets it, so a deploy rotates this log too.
+  printf 'ACTIONS_RUNNER_HOOK_JOB_STARTED=%s\nPIERLESS_ALLOWED_WORKFLOW_REF=%s\nPIERLESS_ALLOWED_REPOSITORY=%s\nPIERLESS_ALLOWED_REF=%s\nPIERLESS_ALLOWED_JOB=%s\nPIERLESS_RUNNER_LOG=%s\n' "${HOOK_DEST}" "${ALLOWED_WORKFLOW_REF}" "${REPO_SLUG}" "${ALLOWED_REF}" "${JOB}" "${RUNNER_DIR}/runner.log" >> "${TMP_ENV}"
   mv "${TMP_ENV}" "${ENV_FILE}"
   log "hook installed at ${HOOK_DEST}; ${ENV_FILE} updated"
 fi
