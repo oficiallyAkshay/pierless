@@ -32,7 +32,7 @@ job_block() {
   ' "$CI_FILE"
 }
 
-if printf '%s\n' "$job_ids" | grep -qx 'ci'; then
+if grep -qx 'ci' <<<"$job_ids"; then
   pass "workflow: a job named 'ci' exists"
 else
   fail "workflow: a job named 'ci' exists (found [$job_ids])"
@@ -44,7 +44,7 @@ assert_contains "$ci_block" "if: always()" "workflow: the ci gate runs with if: 
 ci_needs="$(printf '%s\n' "$ci_block" | grep -E '^    needs:' || true)"
 for id in $job_ids; do
   if [ "$id" != "ci" ]; then
-    if printf '%s' "$ci_needs" | grep -qE "(^|[^A-Za-z0-9_-])${id}([^A-Za-z0-9_-]|\$)"; then
+    if grep -qE "(^|[^A-Za-z0-9_-])${id}([^A-Za-z0-9_-]|\$)" <<<"$ci_needs"; then
       pass "workflow: the ci gate needs '$id'"
     else
       fail "workflow: the ci gate needs '$id' (not in [$ci_needs])"
@@ -53,7 +53,7 @@ for id in $job_ids; do
 done
 
 for id in $job_ids; do
-  if job_block "$id" | grep -qE '^    timeout-minutes:'; then
+  if grep -qE '^    timeout-minutes:' <<<"$(job_block "$id")"; then
     pass "workflow: job '$id' has a timeout-minutes"
   else
     fail "workflow: job '$id' has a timeout-minutes (none found)"
@@ -77,13 +77,13 @@ fi
 linux_suite_jobs=""
 for id in $job_ids; do
   block="$(job_block "$id")"
-  if printf '%s' "$block" | grep -q 'tests/run.sh' && printf '%s' "$block" | grep -q 'ubuntu'; then
+  if grep -q 'tests/run.sh' <<<"$block" && grep -q 'ubuntu' <<<"$block"; then
     linux_suite_jobs="$linux_suite_jobs $id"
   fi
 done
 assert_eq " coverage" "$linux_suite_jobs" "workflow: only the coverage job runs the suite on Linux"
 
-if job_block coverage | grep -qE '^    if:'; then
+if grep -qE '^    if:' <<<"$(job_block coverage)"; then
   fail "workflow: the coverage job runs on every event (it has a job-level if:)"
 else
   pass "workflow: the coverage job runs on every event"
