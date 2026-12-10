@@ -2,6 +2,7 @@
 
 One line per merged change, newest first. No version numbers here. Release notes are the '- ' lines a version adds to this file, so add a new line and never reword or move an old one.
 
+- The README shows the dry-run and install commands with `--repo`, each in its own short sentence, and the README and example deploy workflow pin v1.0.4.
 - The README says `bin/pierless dry-run` previews the install, and says the runner starts at login, so a Mac with no one at it needs automatic login; the deploy script's header lists every output, from_sha and to_sha included, and CONTRIBUTING drops its stale size claim.
 - The README check runs inside the required ci gate, so a red README blocks the merge; its own workflow keeps only the weekly run. The README and the example deploy workflow pin v1.0.2, and a test fails when either pin is not the newest release; a change that only moves that pin makes no release.
 - A deploy whose branch is missing on origin is refused with `origin/<branch> not found` (exit 64) instead of a diverged report. The deploy log and the runner log, once past 5 MB, keep one old copy and start again (rerun the installer so the runner's .env names its log). The worktree prune asks GitHub for merged pull requests once per run, not once per worktree. Every default lives in bin/defaults.sh and deploy.sh: the action's inputs have none of their own, and it reads the log path and state folder from deploy.sh's new log_path and state_dir outputs.
