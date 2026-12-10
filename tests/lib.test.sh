@@ -18,7 +18,7 @@ else
 fi
 assert_not_contains "$out" "after require_script" "require_script: a missing script stops the file"
 assert_contains "$out" "$dir/gone.sh" "require_script: the message names the missing path"
-if printf '%s\n' "$out" | grep -q '^SKIP - '; then
+if grep -q '^SKIP - ' <<<"$out"; then
   fail "require_script: a missing script is not reported as a skip"
 else
   pass "require_script: a missing script is not reported as a skip"

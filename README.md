@@ -47,14 +47,7 @@ Look elsewhere when:
 - You deploy containers across a fleet of servers: [basecamp/kamal](https://github.com/basecamp/kamal) fits that shape.
 - You want the runner and the gate built for you, with nothing to script: pierless is the script.
 
-Install it by cloning this repo onto the Mac. Preview the install first; the dry run changes nothing and prints each step:
-
-```sh
-bin/pierless dry-run --repo <owner/name>
-bin/pierless install --repo <owner/name>
-```
-
-The install registers the runner and puts the gate outside every checkout so no branch can edit it. Add `oficiallyAkshay/pierless@e5926c7a2dd1eeb5bfbb96bff61a83dd4e9e8cd8 # v1.0.2` to your own deploy workflow next; every option is documented in `action.yml`, and `examples/deploy.yml` shows the common ones. The full commit pins the code your Mac runs, so a moved tag changes nothing. Turn on Dependabot for GitHub Actions in your own repository (a `github-actions` entry in `.github/dependabot.yml`), and each new pierless release reaches you as a pull request to review.
+Install it by cloning this repo onto the Mac and running its install command, which registers the runner and puts the gate outside every checkout so no branch can edit it. Run `bin/pierless dry-run` first to preview the install: it changes nothing and prints each step. Add `oficiallyAkshay/pierless@4e7fb60e1eec678d494b9bdf9f570f0e4d04a111 # v1.0.3` to your own deploy workflow next; every option is documented in `action.yml`, and `examples/deploy.yml` shows the common ones. The full commit pins the code your Mac runs, so a moved tag changes nothing. Turn on Dependabot for GitHub Actions in your own repository (a `github-actions` entry in `.github/dependabot.yml`), and each new pierless release reaches you as a pull request to review.
 
 ## How it compares
 

@@ -18,7 +18,7 @@ content="$(cat "$ACTION_FILE")"
 assert_contains "$content" "using: composite" "action: is a composite action"
 
 for input in repo on_failure on_recovery on_park state_dir; do
-  if printf '%s\n' "$content" | grep -qE "^  ${input}:"; then
+  if grep -qE "^  ${input}:" <<<"$content"; then
     pass "action: input '${input}' present"
   else
     fail "action: input '${input}' present (not found)"
