@@ -1,0 +1,18 @@
+{
+  "badge": "640 (7d) \u2022 4,425 (all-time)",
+  "last7": 640,
+  "last7_short": "640",
+  "metric": "clones",
+  "repo": "oficiallyAkshay/pierless",
+  "schema": 1,
+  "since": "2026-09-06",
+  "total": 4425,
+  "total_short": "4,425",
+  "updated": "2026-12-12",
+  "window": {
+    "count": 1340,
+    "days": 14,
+    "uniques": 230
+  },
+  "window_short": "1,340"
+}
