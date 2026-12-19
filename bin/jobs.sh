@@ -482,10 +482,6 @@ cmd_apply() {
         echo "${label}: left: switched off (not loaded)"
         continue
       fi
-      if [ "${mode}" = "drain" ]; then
-        drain_job "${label}" "${signal}" "${drain}" "${kind}" "${value}" "${repo}" "${new}" "${marks}" "${info}" || failed=1
-        continue
-      fi
       if ! echo "restarted $(date +%s) $(pid_of "${info}")" > "${marks}/${label}@${new}" 2>/dev/null; then
         echo "${label}: failed: cannot write its marker in ${marks}, so it is not restarted"
         failed=1
