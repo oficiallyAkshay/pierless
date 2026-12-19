@@ -256,6 +256,21 @@ assert_contains "$JOBS_OUT" "com.example.cache: restart" "plan: without PIERLESS
 plan_all="$(PIERLESS_JOBS_OFF=all bash "$JOBS_SCRIPT" plan "$plan_repo" "$plan_old" "$plan_new")"
 assert_contains "$plan_all" "com.example.web: leave: switched off" "plan: PIERLESS_JOBS_OFF=all switches every job off"
 
+# A job whose path is the whole repository restarts on any change.
+whole_repo="$(new_tmpdir)/repo"
+git init -q "$whole_repo"
+git -C "$whole_repo" config user.email "t@example.com"
+git -C "$whole_repo" config user.name "t"
+mkdir -p "$whole_repo/.pierless"
+echo '{"jobs": [{"label": "com.example.all", "paths": ["."], "mode": "restart", "proof": {"file": "run/all.commit", "seconds": 30}}]}' > "$whole_repo/.pierless/jobs.json"
+echo one > "$whole_repo/any.txt"
+git -C "$whole_repo" add -A
+git -C "$whole_repo" commit -q -m one
+echo two >> "$whole_repo/any.txt"
+git -C "$whole_repo" commit -q -am two
+run_jobs plan "$whole_repo" HEAD~1 HEAD
+assert_eq "com.example.all: restart" "$JOBS_OUT" "plan: a job whose path is . restarts on any change"
+
 run_jobs plan "$plan_repo" "$plan_new" "$plan_old~1"
 assert_exit 64 "$JOBS_EXIT" "plan: a commit that is not there exits 64"
 assert_contains "$JOBS_ERR" "is not a commit" "plan: names the missing commit"

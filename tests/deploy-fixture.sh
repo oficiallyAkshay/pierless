@@ -31,7 +31,7 @@ dead_pid() {
 # init, clone, commit and push); each copy's clones point at its own
 # origin. Under tests/run.sh, PIERLESS_TEST_SHARED_DIR holds one build for
 # the whole run: the first deploy test file to claim it builds it, and the
-# files running beside it wait for its ready mark. Run alone, a file
+# files running beside it wait for its link. Run alone, a file
 # builds its own.
 DEPLOY_FIXTURE_TEMPLATE=""
 new_fixture() {
@@ -52,19 +52,24 @@ new_fixture() {
 # fixture_template — prints the folder of the built repos new_fixture
 # copies, building it when no one has.
 fixture_template() {
-  local dir tries=0
+  local dir own tries=0
   if [ -z "${PIERLESS_TEST_SHARED_DIR:-}" ]; then
     dir="$(new_tmpdir)"
-    build_fixture "$dir/repos" && printf '%s\n' "$dir/repos"
+    build_fixture "$dir/repos" >&2 && printf '%s\n' "$dir/repos"
     return
   fi
   dir="$PIERLESS_TEST_SHARED_DIR/deploy-fixture"
+  # The claim builds in a folder of its own and publishes it with one
+  # symlink, which is atomic and never replaces another: should two files
+  # ever both build, neither writes into the other's repos, and the first
+  # link wins. Build output goes to stderr, never into the printed path.
   if mkdir "$dir" 2>/dev/null; then
-    build_fixture "$dir/repos" || return 1
-    touch "$dir/ready"
+    own="$(mktemp -d "$PIERLESS_TEST_SHARED_DIR/deploy-fixture-build.XXXXXX")" || return 1
+    build_fixture "$own" >&2 || return 1
+    ln -sn "$own" "$dir/repos" 2>/dev/null || true
   fi
   # /bin/sleep: a test's sleep stub must never shorten this wait.
-  until [ -e "$dir/ready" ]; do
+  until [ -L "$dir/repos" ]; do
     tries=$((tries + 1))
     [ "$tries" -gt 600 ] && { echo "fixture build never finished: $dir" >&2; return 1; }
     /bin/sleep 0.1
