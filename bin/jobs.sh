@@ -13,10 +13,11 @@
 #                                 the apply step of a deploy from OLD to NEW
 #                                 (the checkout's HEAD): restarts each due
 #                                 job in restart mode once for NEW, with
-#                                 launchctl kickstart -k, and prints one line
-#                                 per job. MARKS is the marker folder, outside
-#                                 every checkout. Exits 1 when a restart
-#                                 failed.
+#                                 launchctl kickstart -k, sends each due job
+#                                 in drain mode its signal, and prints one
+#                                 line per job. MARKS is the marker folder,
+#                                 outside every checkout. Exits 1 when a
+#                                 launchctl call failed.
 #
 # A missing file means "no apply step": check prints nothing and exits 0. A
 # file that is not valid JSON, names an unknown field, repeats a label, has
@@ -339,6 +340,63 @@ prune_markers() {
   done
 }
 
+# stamp EPOCH — the time EPOCH in UTC: BSD date first, then GNU date.
+stamp() {
+  date -u -r "$1" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -d "@$1" '+%Y-%m-%d %H:%M UTC'
+}
+
+# drain_job LABEL SIGNAL SECONDS KIND VALUE REPO NEW MARKS INFO — the apply
+# step for one due job in drain mode. INFO is its `launchctl print` output;
+# its pid line says the job is running. A running job gets SIGNAL and is
+# not ended: it finishes its work, exits, and launchd starts it on the new
+# code. The record MARKS/<label>@drain holds the commit the drain started
+# for, its start time, the pid it signalled and the newest commit since.
+# While that pid still runs and the proof file does not show the newest
+# commit, a later deploy sends no second signal: it notes its commit and
+# moves on, until the drain is older than SECONDS, when the job is ended
+# with kickstart -k. A job that is not running is started.
+drain_job() {
+  local label="$1" signal="SIG${2#SIG}" seconds="$3" kind="$4" value="$5" repo="$6" new="$7" marks="$8"
+  local record="$8/$1@drain" pid shown="" commit started opid newest age err
+  pid="$(printf '%s\n' "$9" | awk '$1 == "pid" && $2 == "=" { print $3; exit }')"
+  if [ -f "${record}" ]; then
+    read -r commit started opid newest < "${record}"
+    [ "${kind}" = "file" ] && shown="$(head -n 1 "${repo}/${value}" 2>/dev/null | tr -d '[:space:]')"
+    if [ -n "${pid}" ] && [ "${pid}" = "${opid}" ] && { [ ${#shown} -lt 7 ] || [ "${newest#"${shown}"}" = "${newest}" ]; }; then
+      age=$(( $(date +%s) - started ))
+      if [ "${age}" -le "${seconds}" ]; then
+        printf '%s %s %s %s\n' "${commit}" "${started}" "${opid}" "${new}" > "${record}"
+        : > "${marks}/${label}@${new}"
+        echo "${label}: drain: still open since $(stamp "${started}"), it comes up on ${new}"
+        return 0
+      fi
+      err="$(launchctl kickstart -k "gui/${uid}/${label}" 2>&1)" \
+        || { echo "${label}: failed: launchctl kickstart -k: ${err//$'\n'/ }"; return 1; }
+      rm -f "${record}"
+      : > "${marks}/${label}@${new}"
+      echo "${label}: drain: forced after ${age}s"
+      return 0
+    fi
+    # The job exited and came back, or reports the newest commit: closed.
+    rm -f "${record}"
+  fi
+  if [ -e "${marks}/${label}@${new}" ]; then
+    echo "${label}: left: restarted for this commit already"
+  elif ! : > "${marks}/${label}@${new}" 2>/dev/null; then
+    echo "${label}: failed: cannot write its marker in ${marks}, so it is not signalled"
+    return 1
+  elif [ -z "${pid}" ]; then
+    err="$(launchctl kickstart "gui/${uid}/${label}" 2>&1)" \
+      || { rm -f "${marks}/${label}@${new}"; echo "${label}: failed: launchctl kickstart: ${err//$'\n'/ }"; return 1; }
+    echo "${label}: drain: started, it was not running"
+  else
+    err="$(launchctl kill "${signal}" "gui/${uid}/${label}" 2>&1)" \
+      || { rm -f "${marks}/${label}@${new}"; echo "${label}: failed: launchctl kill ${signal}: ${err//$'\n'/ }"; return 1; }
+    printf '%s %s %s %s\n' "${new}" "$(date +%s)" "${pid}" "${new}" > "${record}"
+    echo "${label}: drain: signalled (${signal})"
+  fi
+}
+
 # cmd_apply REPO OLD NEW MARKS — restarts each due job once for NEW.
 # A job is due when a changed file is under its paths, or its own
 # <label>.plist under PIERLESS_SERVICES_DIR changed (the deploy's reload
@@ -346,12 +404,13 @@ prune_markers() {
 # marker MARKS/<label>@<NEW> is written, so a deploy that runs again for NEW
 # (a retry, a resumed deploy) leaves the job alone; a failed restart removes
 # its marker, so the next run tries again. A job that is not loaded or is
-# disabled is left alone: apply never loads or enables a job. With no job
+# disabled is left alone: apply never loads or enables a job. A job in drain
+# mode goes to drain_job. With no job
 # file at OLD (the first deploy after the file appears) there is no earlier
 # commit: nothing is restarted and every marker for NEW is written.
 cmd_apply() {
   [ $# -eq 4 ] || { usage >&2; exit 64; }
-  local repo="$1" old="$2" new="$3" marks="$4" changed due reason uid disabled="" err failed=0
+  local repo="$1" old="$2" new="$3" marks="$4" changed due reason uid disabled="" err info failed=0
   local label mode signal drain kind value proof off paths definition services="${PIERLESS_SERVICES_DIR:-}"
   check_commit "${repo}" "${old}"
   read_jobs "${repo}" "${new}"
@@ -377,21 +436,23 @@ cmd_apply() {
     reason="$(leave_reason "${off}" "${label}" "${due}")"
     if [ -n "${reason}" ]; then
       echo "${label}: left: ${reason}"
-    elif [ -e "${marks}/${label}@${new}" ]; then
+    elif [ "${mode}" != "drain" ] && [ -e "${marks}/${label}@${new}" ]; then
       echo "${label}: left: restarted for this commit already"
     elif [ -n "${definition}" ]; then
       : > "${marks}/${label}@${new}" 2>/dev/null
       echo "${label}: left: its definition file changed, and the reload restarted it"
-    elif [ "${mode}" = "drain" ]; then
-      echo "${label}: left: drain mode is not built yet"
     else
       [ -n "${disabled}" ] || disabled="$(launchctl print-disabled "gui/${uid}" 2>/dev/null)."
       case "${disabled}" in
         *"\"${label}\" => disabled"*|*"\"${label}\" => true"*)
           echo "${label}: left: switched off (disabled)"; continue ;;
       esac
-      if ! launchctl print "gui/${uid}/${label}" >/dev/null 2>&1; then
+      if ! info="$(launchctl print "gui/${uid}/${label}" 2>/dev/null)"; then
         echo "${label}: left: switched off (not loaded)"
+        continue
+      fi
+      if [ "${mode}" = "drain" ]; then
+        drain_job "${label}" "${signal}" "${drain}" "${kind}" "${value}" "${repo}" "${new}" "${marks}" "${info}" || failed=1
         continue
       fi
       if ! : > "${marks}/${label}@${new}" 2>/dev/null; then

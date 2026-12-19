@@ -449,7 +449,7 @@ apply_marks="$(new_tmpdir)/marks"
 PIERLESS_JOBS_OFF="com.example.cache" run_jobs apply "$plan_repo" "$plan_old" "$plan_new" "$apply_marks"
 assert_exit 0 "$JOBS_EXIT" "apply direct: exits 0"
 assert_eq "com.example.web: restarted
-com.example.queue: left: drain mode is not built yet
+com.example.queue: drain: started, it was not running
 com.example.idle: left: no change under its paths
 com.example.cache: left: switched off
 com.example.report: left: off in the file" "$JOBS_OUT" "apply direct: one line per job, one of each result"
@@ -464,6 +464,179 @@ run_jobs apply "$plan_repo" "$plan_old" "$plan_new"
 assert_exit 64 "$JOBS_EXIT" "apply direct: three arguments are refused"
 run_jobs apply "$plan_repo" nope "$plan_new" "$apply_marks"
 assert_exit 64 "$JOBS_EXIT" "apply direct: an old commit that is not there exits 64"
+unstub_bin launchctl
+
+# --- drain: a due job gets its signal and finishes its work on the old code -
+# The fake launchctl prints "pid = <DRAIN_PID>" for com.example.queue (no pid
+# line when DRAIN_PID is empty: the job is loaded but not running) and fails
+# the call named by DRAIN_FAIL (kill, kickstart or kickstart-k).
+stub_bin launchctl '
+echo "launchctl $*" >> "$LAUNCHCTL_CALLS_LOG"
+case "$*" in
+  print-disabled*) exit 0 ;;
+  "print gui/"*/com.example.queue) [ -n "$DRAIN_PID" ] && printf "\tstate = running\n\tpid = %s\n" "$DRAIN_PID"; exit 0 ;;
+  "kill "*) [ "$DRAIN_FAIL" = kill ] && { echo "Could not signal service" >&2; exit 3; } ;;
+  "kickstart -k "*) [ "$DRAIN_FAIL" = kickstart-k ] && { echo "Could not kickstart service" >&2; exit 5; } ;;
+  "kickstart "*) [ "$DRAIN_FAIL" = kickstart ] && { echo "Could not start service" >&2; exit 5; } ;;
+esac
+exit 0'
+export DRAIN_PID=4242 DRAIN_FAIL=""
+DRAIN_JOB='{"label": "com.example.queue", "paths": ["web"], "mode": "drain", "drain": {"signal": "USR2", "seconds": 600}, "proof": {"file": "run/queue.commit", "seconds": 30}}'
+
+# signals LABEL — the number of launchctl kill calls for LABEL.
+signals() {
+  grep -c "^launchctl kill SIGUSR2 gui/[0-9]*/$1\$" "$LAUNCHCTL_CALLS_LOG"
+}
+
+apply_fixture "$DRAIN_JOB"
+drain_record="$APPLY_STATE/restarted/com.example.queue@drain"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+first_drain_sha="$(git -C "$HOST" rev-parse HEAD)"
+assert_exit 0 "$DEPLOY_EXIT" "drain, due: exits 0"
+assert_eq "1" "$(signals com.example.queue)" "drain, due: the job gets the named signal"
+assert_eq "0" "$(kicks com.example.queue)" "drain, due: no kickstart -k"
+assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: signalled (SIGUSR2)" "drain, due: the line says signalled"
+assert_contains "$(cat "$drain_record" 2>/dev/null)" "$first_drain_sha " "drain, due: the record names the commit"
+assert_contains "$(cat "$drain_record" 2>/dev/null)" " 4242 " "drain, due: the record names the process it signalled"
+assert_empty "$(git -C "$HOST" status --porcelain --ignored)" "drain, due: nothing is written in the checkout"
+
+# Two more deploys inside the drain time: one signal in all, no forced end.
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: still open since " "drain, second deploy: the line says still open"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+third_drain_sha="$(git -C "$HOST" rev-parse HEAD)"
+assert_exit 0 "$DEPLOY_EXIT" "drain, third deploy: exits 0"
+assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: still open since " "drain, third deploy: the line says still open"
+assert_contains "$DEPLOY_LOG" "it comes up on $third_drain_sha" "drain, third deploy: the line names the newer commit"
+assert_eq "1" "$(signals com.example.queue)" "drain, three deploys: one signal in total"
+assert_eq "0" "$(kicks com.example.queue)" "drain, three deploys: no forced end"
+assert_eq "$first_drain_sha" "$(cut -d' ' -f1 "$drain_record")" "drain, three deploys: the record keeps the commit it started on"
+assert_eq "$third_drain_sha" "$(cut -d' ' -f4 "$drain_record")" "drain, three deploys: the record names the newer commit"
+
+# A drain older than drain.seconds is ended once, with the forced line.
+read -r c _ p n < "$drain_record"
+printf '%s %s %s %s\n' "$c" "$(( $(date +%s) - 900 ))" "$p" "$n" > "$drain_record"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_exit 0 "$DEPLOY_EXIT" "drain, too old: exits 0"
+assert_eq "1" "$(kicks com.example.queue)" "drain, too old: one forced end"
+assert_eq "0" "$(signals com.example.queue)" "drain, too old: no second signal"
+assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: forced after 9" "drain, too old: the line says forced"
+assert_eq "1" "$([ -e "$drain_record" ] && echo 0 || echo 1)" "drain, too old: the record is removed"
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_eq "1" "$(kicks com.example.queue)" "drain, too old: a deploy run again for the commit ends it no more"
+
+# The job exits and launchd starts it again (a new pid): the record goes, and
+# the next due deploy opens a new drain.
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_eq "1" "$(signals com.example.queue)" "drain, new drain: the next deploy signals"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none DRAIN_PID=5151
+assert_eq "1" "$(signals com.example.queue)" "drain, new pid: the drain closed, so the job is signalled for the new commit"
+assert_contains "$(cat "$drain_record")" " 5151 " "drain, new pid: the new record names the new process"
+
+# A drain job that is not running is started, not signalled.
+apply_fixture "$DRAIN_JOB"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none DRAIN_PID=
+assert_exit 0 "$DEPLOY_EXIT" "drain, not running: exits 0"
+assert_eq "1" "$(grep -c "^launchctl kickstart gui/[0-9]*/com.example.queue\$" "$LAUNCHCTL_CALLS_LOG")" "drain, not running: the job is started"
+assert_eq "0" "$(signals com.example.queue)" "drain, not running: no signal"
+assert_eq "0" "$(kicks com.example.queue)" "drain, not running: no kickstart -k"
+assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: started, it was not running" "drain, not running: the line says started"
+assert_eq "1" "$([ -e "$APPLY_STATE/restarted/com.example.queue@drain" ] && echo 0 || echo 1)" "drain, not running: no drain record"
+
+# apply read directly: the proof file closes a drain, and each failed
+# launchctl call fails the step and keeps no marker.
+drain_repo="$(new_tmpdir)/repo"
+git init -q "$drain_repo"
+git -C "$drain_repo" config user.email "t@example.com"
+git -C "$drain_repo" config user.name "t"
+mkdir -p "$drain_repo/.pierless" "$drain_repo/web"
+printf '{"jobs": [%s]}\n' "$DRAIN_JOB" > "$drain_repo/.pierless/jobs.json"
+# drain_commit — commits a change under web/ and prints the new commit.
+drain_commit() {
+  echo "change $RANDOM" >> "$drain_repo/web/app.sh"
+  git -C "$drain_repo" add .pierless/jobs.json web/app.sh
+  git -C "$drain_repo" commit -q -m change
+  git -C "$drain_repo" rev-parse HEAD
+}
+d0="$(drain_commit)"; d1="$(drain_commit)"; d2="$(drain_commit)"
+dmarks="$(new_tmpdir)/marks"
+run_jobs apply "$drain_repo" "$d0" "$d1" "$dmarks"
+assert_eq "com.example.queue: drain: signalled (SIGUSR2)" "$JOBS_OUT" "drain direct: signalled"
+mkdir -p "$drain_repo/run"
+echo "${d1:0:12}" > "$drain_repo/run/queue.commit"
+run_jobs apply "$drain_repo" "$d1" "$d2" "$dmarks"
+assert_eq "com.example.queue: drain: signalled (SIGUSR2)" "$JOBS_OUT" "drain direct, proof shows the commit: the drain closed, and the newer commit opens one"
+assert_contains "$(cat "$dmarks/com.example.queue@drain")" "$d2 " "drain direct, proof shows the commit: the new record names the newer commit"
+rm -f "$drain_repo/run/queue.commit"
+DRAIN_PID=7777 run_jobs apply "$drain_repo" "$d1" "$d2" "$dmarks"
+assert_eq "com.example.queue: left: restarted for this commit already" "$JOBS_OUT" "drain direct, run again after the job came back: no second signal for the commit"
+assert_eq "1" "$([ -e "$dmarks/com.example.queue@drain" ] && echo 0 || echo 1)" "drain direct, the job came back: the record is removed"
+dfail="$(new_tmpdir)/marks"
+DRAIN_FAIL="kill" run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
+assert_exit 1 "$JOBS_EXIT" "drain direct, signal fails: exits 1"
+assert_contains "$JOBS_OUT" "com.example.queue: failed: launchctl kill SIGUSR2: Could not signal service" "drain direct, signal fails: names the error"
+assert_empty "$(ls "$dfail")" "drain direct, signal fails: no marker and no record"
+DRAIN_PID="" DRAIN_FAIL=kickstart run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
+assert_exit 1 "$JOBS_EXIT" "drain direct, start fails: exits 1"
+assert_contains "$JOBS_OUT" "com.example.queue: failed: launchctl kickstart: Could not start service" "drain direct, start fails: names the error"
+assert_empty "$(ls "$dfail")" "drain direct, start fails: no marker"
+run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
+read -r c _ p n < "$dfail/com.example.queue@drain"
+printf '%s %s %s %s\n' "$c" 1000 "$p" "$n" > "$dfail/com.example.queue@drain"
+DRAIN_FAIL=kickstart-k run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
+assert_exit 1 "$JOBS_EXIT" "drain direct, forced end fails: exits 1"
+assert_contains "$JOBS_OUT" "com.example.queue: failed: launchctl kickstart -k: Could not kickstart service" "drain direct, forced end fails: names the error"
+assert_eq "0" "$([ -e "$dfail/com.example.queue@drain" ] && echo 0 || echo 1)" "drain direct, forced end fails: the record stays, so the next deploy tries again"
+blocked_drain="$(new_tmpdir)/file"
+: > "$blocked_drain"
+run_jobs apply "$drain_repo" "$d0" "$d1" "$blocked_drain/marks"
+assert_contains "$JOBS_OUT" "com.example.queue: failed: cannot write its marker in $blocked_drain/marks, so it is not signalled" "drain direct, marker cannot be written: not signalled"
+
+# The guide's handler examples run: each finishes its task in hand on the
+# signal and exits 0.
+# guide_block LANG — the guide's block of LANG under the handler heading.
+guide_block() {
+  awk -v lang="$1" '/^## A job that handles the signal/ { s = 1 } s && $0 == "```" lang { on = 1; next } on && /^```$/ { exit } on' "$GUIDE"
+}
+# drains_cleanly NAME CMD... — runs CMD, waits for its "up" line, sends
+# USR2, and checks it finishes its task and exits 0.
+drains_cleanly() {
+  local name="$1" out pid ec
+  shift
+  out="$(new_tmpdir)/out"
+  "$@" > "$out" 2>&1 &
+  pid=$!
+  until grep -q " up" "$out" || ! kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+  kill -USR2 "$pid"
+  wait "$pid"
+  ec=$?
+  assert_exit 0 "$ec" "guide $name example: exits 0 after the signal"
+  assert_contains "$(cat "$out")" "finished the task in hand" "guide $name example: finishes its task before it exits"
+}
+guide_sh="$(new_tmpdir)/worker.sh"
+guide_block sh > "$guide_sh"
+assert_contains "$(cat "$guide_sh")" "trap" "guide: the shell example is there"
+drains_cleanly shell sh "$guide_sh"
+if command -v node >/dev/null 2>&1; then
+  guide_js="$(new_tmpdir)/worker.js"
+  guide_block js > "$guide_js"
+  assert_contains "$(cat "$guide_js")" "SIGUSR2" "guide: the Node example is there"
+  drains_cleanly Node node "$guide_js"
+else
+  skip "guide Node example: node not on PATH"
+fi
+unset DRAIN_PID DRAIN_FAIL
 unstub_bin launchctl
 
 # --- the schema and the guide ----------------------------------------------
