@@ -18,7 +18,7 @@
     "job": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["label", "paths", "mode", "proof"],
+      "required": ["label", "paths", "mode"],
       "properties": {
         "label": {
           "description": "The launchd label of the job. Each label appears once in the file.",
@@ -49,7 +49,7 @@
           }
         },
         "proof": {
-          "description": "How Pierless reads the commit the job runs: a file the job writes, or a command that prints it, and the longest wait.",
+          "description": "How Pierless reads the commit the job runs: a file the job writes, or a command that prints it, and the longest wait. With no proof, the job must run under a new process id.",
           "type": "object",
           "additionalProperties": false,
           "required": ["seconds"],

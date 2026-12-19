@@ -80,7 +80,11 @@ refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart", "proof
 refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart", "proof": {"seconds": 1}}]}' 'job 1 (a): proof needs file or command' "proof with neither"
 refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart", "proof": {"file": "f", "seconds": 0}}]}' 'job 1 (a): proof.seconds must be a whole number of seconds above 0' "zero seconds"
 refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart", "proof": {"file": "f"}}]}' 'job 1 (a): proof.seconds is missing' "missing seconds"
-refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart"}]}' 'job 1 (a): proof is missing' "missing proof"
+run_jobs check "$(checkout_with '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart"}]}')"
+assert_exit 0 "$JOBS_EXIT" "no proof: a job with no proof check is read"
+assert_eq "a${T}mode=restart${T}signal=${T}drain_seconds=${T}proof_none=${T}proof_seconds=${T}off=false${T}paths=web" "$JOBS_OUT" "no proof: its line says proof_none"
+refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart", "proof": "f"}]}' 'job 1 (a): proof must be an object' "proof not an object"
+refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart", "off": 1}]}' 'job 1 (a): off must be true or false' "no proof, off not a boolean"
 refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "restart", "drain": {"signal": "TERM", "seconds": 5}, "proof": {"file": "f", "seconds": 1}}]}' 'job 1 (a): drain is set but mode is restart' "drain with mode restart"
 refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "drain", "drain": {"signal": "term", "seconds": 5}, "proof": {"file": "f", "seconds": 1}}]}' 'job 1 (a): drain.signal must be a signal name' "lower-case signal"
 refused_by '{"jobs": [{"label": "a", "paths": ["web"], "mode": "stop", "proof": {"file": "f", "seconds": 1}}]}' 'job 1 (a): mode must be "restart" or "drain"' "unknown mode"
@@ -304,9 +308,10 @@ case "$*" in
 esac
 exit 0'
 
-# job JSON pieces: job LABEL PATH [EXTRA] — one restart-mode job.
+# job JSON pieces: job LABEL PATH [EXTRA] — one restart-mode job. Its proof
+# command prints the checkout's commit, so the proof step passes at once.
 job() {
-  printf '{"label": "%s", "paths": ["%s"], "mode": "restart", "proof": {"file": "run/x.commit", "seconds": 30}%s}' "$1" "$2" "${3:-}"
+  printf '{"label": "%s", "paths": ["%s"], "mode": "restart", "proof": {"command": "git rev-parse HEAD", "seconds": 30}%s}' "$1" "$2" "${3:-}"
 }
 
 # dev_change FILE... — appends a line to each FILE in DEV, then commits and
@@ -464,6 +469,202 @@ run_jobs apply "$plan_repo" "$plan_old" "$plan_new"
 assert_exit 64 "$JOBS_EXIT" "apply direct: three arguments are refused"
 run_jobs apply "$plan_repo" nope "$plan_new" "$apply_marks"
 assert_exit 64 "$JOBS_EXIT" "apply direct: an old commit that is not there exits 64"
+
+# --- prove: each restarted job shows the new commit -------------------------
+# A deploy logs one proof line per restarted job and a summary, and writes
+# the result file in its state folder.
+apply_fixture "$(job com.example.web web)" "$(job com.example.api api)"
+dev_change web/app.sh
+head_sha="$(git -C "$DEV" rev-parse HEAD)"
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_exit 0 "$DEPLOY_EXIT" "prove, deploy: exits 0"
+assert_contains "$DEPLOY_LOG" "proof: com.example.web: proven $head_sha" "prove, deploy: the restarted job is proven"
+assert_not_contains "$DEPLOY_LOG" "proof: com.example.api" "prove, deploy: a job not restarted gets no proof line"
+assert_contains "$DEPLOY_LOG" "proof: 1 job(s): 1 proven, 0 running (no commit proof), 0 draining, 0 not proven" "prove, deploy: one summary line"
+assert_contains "$(cat "$APPLY_STATE/proof.json")" "\"commit\": \"$head_sha\"" "prove, deploy: the result file is in the state folder"
+
+# A job that keeps reporting the old commit fails the deploy step.
+apply_fixture '{"label": "com.example.web", "paths": ["web"], "mode": "restart", "proof": {"command": "git rev-parse HEAD~1", "seconds": 1}}'
+dev_change web/app.sh
+head_sha="$(git -C "$DEV" rev-parse HEAD)"
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none PIERLESS_PROOF_POLL=0.1
+assert_exit 2 "$DEPLOY_EXIT" "prove, deploy, old commit: the deploy step fails"
+assert_contains "$DEPLOY_LOG" "proof: com.example.web: not proven: $(git -C "$DEV" rev-parse HEAD~1), expected $head_sha" "prove, deploy, old commit: the line holds both commits"
+assert_contains "$(cat "$APPLY_STATE/proof.json")" '"ok": false' "prove, deploy, old commit: the result file says not ok"
+
+# prove read directly. The fake launchctl reports, for a label, the state
+# and pid written in STUB_JOBS/<label>; none means not loaded.
+STUB_JOBS="$(new_tmpdir)"
+export STUB_JOBS
+stub_bin launchctl '
+label="${2##*/}"
+case "$1" in print) [ -f "$STUB_JOBS/$label" ] && cat "$STUB_JOBS/$label" ;; esac
+exit 0'
+prove_repo="$(new_tmpdir)/repo"
+git init -q "$prove_repo"
+git -C "$prove_repo" config user.email "t@example.com"
+git -C "$prove_repo" config user.name "t"
+mkdir -p "$prove_repo/.pierless" "$prove_repo/web"
+cat > "$prove_repo/.pierless/jobs.json" <<'JSON'
+{
+  "jobs": [
+    {"label": "com.example.web", "paths": ["web"], "mode": "restart", "proof": {"file": "run/web.commit", "seconds": 30}},
+    {"label": "com.example.api", "paths": ["web"], "mode": "restart", "proof": {"command": "cat run/api.version", "seconds": 30}},
+    {"label": "com.example.home", "paths": ["web"], "mode": "restart", "proof": {"file": "~/web.commit", "seconds": 30}},
+    {"label": "com.example.stale", "paths": ["web"], "mode": "restart", "proof": {"file": "run/stale.commit", "seconds": 1}},
+    {"label": "com.example.plain", "paths": ["web"], "mode": "restart"},
+    {"label": "com.example.queue", "paths": ["web"], "mode": "drain", "drain": {"signal": "TERM", "seconds": 600}, "proof": {"file": "run/queue.commit", "seconds": 30}}
+  ]
+}
+JSON
+printf 'run/\n' > "$prove_repo/.gitignore"
+echo one > "$prove_repo/web/app.sh"
+git -C "$prove_repo" add -A
+git -C "$prove_repo" commit -q -m one
+prove_old="$(git -C "$prove_repo" rev-parse HEAD)"
+echo two >> "$prove_repo/web/app.sh"
+git -C "$prove_repo" commit -q -am two
+prove_new="$(git -C "$prove_repo" rev-parse HEAD)"
+mkdir -p "$prove_repo/run"
+
+# fresh_marks LABEL... — a marker folder where each LABEL was just
+# restarted for the new commit from pid 100.
+fresh_marks() {
+  local marks l
+  marks="$(new_tmpdir)/marks"
+  mkdir -p "$marks"
+  for l in "$@"; do echo "restarted $(date +%s) 100" > "$marks/$l@$prove_new"; done
+  printf '%s\n' "$marks"
+}
+
+# A proof file written a second after the restart is read within the wait,
+# and the wait ends then, far short of the 30 seconds it may take.
+marks="$(fresh_marks com.example.web)"
+rm -f "$prove_repo/run/web.commit"
+( sleep 1; echo "$prove_new" > "$prove_repo/run/web.commit" ) &
+started=$SECONDS
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+elapsed=$((SECONDS - started))
+wait
+assert_exit 0 "$JOBS_EXIT" "prove, file: exits 0"
+assert_eq "com.example.web: proven $prove_new
+1 job(s): 1 proven, 0 running (no commit proof), 0 draining, 0 not proven" "$JOBS_OUT" "prove, file: one line for the job and a summary"
+assert_true "$([ "$elapsed" -lt 10 ]; echo $?)" "prove, file: the wait ends when the proof is read ($elapsed s of 30)"
+assert_eq "proven" "$(cat "$marks/com.example.web@$prove_new")" "prove, file: the marker says proven"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../again.json"
+assert_empty "$JOBS_OUT" "prove, file: a later run for the commit reads the proven job no more"
+
+# A command that prints a 7-character prefix, a file under ~/, and a file
+# by its absolute path prove it too.
+echo "${prove_new:0:7}" > "$prove_repo/run/api.version"
+fake_home="$(new_tmpdir)"
+echo "  $prove_new  " > "$fake_home/web.commit"
+mkdir -p "$fake_home/abs"
+echo "$prove_new" > "$fake_home/abs/web.commit"
+abs_repo="$(new_tmpdir)/repo"
+git clone -q "$prove_repo" "$abs_repo"
+sed "s#\"run/web.commit\"#\"$fake_home/abs/web.commit\"#" "$prove_repo/.pierless/jobs.json" > "$abs_repo/.pierless/jobs.json"
+git -C "$abs_repo" -c user.email=t@example.com -c user.name=t commit -q -am abs
+marks="$(new_tmpdir)/marks"
+mkdir -p "$marks"
+echo "restarted $(date +%s) 100" > "$marks/com.example.web@$(git -C "$abs_repo" rev-parse HEAD)"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$abs_repo" "$(git -C "$abs_repo" rev-parse HEAD)" "$marks" "$marks/../proof.json"
+assert_contains "$JOBS_OUT" "not proven: $prove_new" "prove, absolute file: the file at that path is read"
+marks="$(fresh_marks com.example.api com.example.home)"
+HOME="$fake_home" PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+assert_exit 0 "$JOBS_EXIT" "prove, command and home file: exits 0"
+assert_contains "$JOBS_OUT" "com.example.api: proven $prove_new" "prove, command: a 7-character prefix proves the commit"
+assert_contains "$JOBS_OUT" "com.example.home: proven $prove_new" "prove, home file: a file under ~/ is read"
+echo "${prove_new:0:6}" > "$prove_repo/run/api.version"
+marks="$(fresh_marks com.example.api)"
+echo "restarted 1 100" > "$marks/com.example.api@$prove_new"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+assert_contains "$JOBS_OUT" "com.example.api: not proven: ${prove_new:0:6}, expected $prove_new" "prove, command: a 6-character prefix is not enough"
+
+# A job that keeps reporting the old commit is not proven, with both values.
+echo "$prove_old" > "$prove_repo/run/stale.commit"
+marks="$(fresh_marks com.example.stale)"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+assert_exit 1 "$JOBS_EXIT" "prove, old commit: exits 1"
+assert_eq "com.example.stale: not proven: $prove_old, expected $prove_new
+1 job(s): 0 proven, 0 running (no commit proof), 0 draining, 1 not proven" "$JOBS_OUT" "prove, old commit: the line holds both commits"
+assert_eq "restarted" "$(cut -d' ' -f1 "$marks/com.example.stale@$prove_new")" "prove, old commit: the marker stays, so a later run reads it again"
+rm -f "$prove_repo/run/stale.commit"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+assert_contains "$JOBS_OUT" "com.example.stale: not proven: nothing, expected $prove_new" "prove, no file: says nothing was read"
+
+# A job with no proof check: a new pid that stays up, or the old pid.
+marks="$(fresh_marks com.example.plain)"
+printf '\tstate = running\n\tpid = 200\n' > "$STUB_JOBS/com.example.plain"
+PIERLESS_PROOF_POLL=0.1 PIERLESS_PROOF_SETTLE=1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../plain.json"
+assert_exit 0 "$JOBS_EXIT" "prove, no proof check, new pid: exits 0"
+assert_contains "$JOBS_OUT" "com.example.plain: running (no commit proof)" "prove, no proof check, new pid: the weaker proof is named"
+plain_result="$marks/../plain.json"
+marks="$(fresh_marks com.example.plain)"
+printf '\tstate = running\n\tpid = 100\n' > "$STUB_JOBS/com.example.plain"
+PIERLESS_PROOF_POLL=0.1 PIERLESS_PROOF_WAIT=1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+assert_exit 1 "$JOBS_EXIT" "prove, no proof check, same pid: exits 1"
+assert_contains "$JOBS_OUT" "com.example.plain: not proven: pid 100, the same as before the restart, expected a new process" "prove, no proof check, same pid: not proven"
+marks="$(fresh_marks com.example.plain)"
+printf '\tstate = waiting\n\tpid = 300\n' > "$STUB_JOBS/com.example.plain"
+PIERLESS_PROOF_POLL=0.1 PIERLESS_PROOF_WAIT=1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+assert_contains "$JOBS_OUT" "com.example.plain: not proven: pid 300, not running, expected a new process" "prove, no proof check, not running: not proven"
+rm -f "$STUB_JOBS/com.example.plain"
+marks="$(fresh_marks com.example.plain)"
+PIERLESS_PROOF_POLL=0.1 PIERLESS_PROOF_WAIT=1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../proof.json"
+assert_contains "$JOBS_OUT" "com.example.plain: not proven: not running, expected a new process" "prove, no proof check, not loaded: not proven"
+
+# A job in an open drain is reported draining and does not fail the step.
+marks="$(fresh_marks com.example.web)"
+echo "$prove_new" > "$prove_repo/run/web.commit"
+# The drain record apply writes, and the marker it notes for the commit.
+echo "$prove_new $(date +%s) 4242 $prove_new" > "$marks/com.example.queue@drain"
+: > "$marks/com.example.queue@$prove_new"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../draining.json"
+assert_exit 0 "$JOBS_EXIT" "prove, draining: exits 0"
+assert_eq "com.example.web: proven $prove_new
+com.example.queue: draining
+2 job(s): 1 proven, 0 running (no commit proof), 1 draining, 0 not proven" "$JOBS_OUT" "prove, draining: its line says draining"
+draining_result="$marks/../draining.json"
+assert_empty "$(git -C "$prove_repo" status --porcelain)" "prove: the checkout stays clean"
+
+# The guide's made-up job: its start script writes the commit, and its
+# entry passes the check and is proven by that file.
+guide_repo="$(new_tmpdir)/repo"
+git init -q "$guide_repo"
+mkdir -p "$guide_repo/web" "$guide_repo/.pierless"
+awk '/^## Proof$/ { s = 1 } s && /^```sh$/ { on = 1; next } /^```$/ { if (on) exit } on' "$GUIDE" > "$guide_repo/web/start.sh"
+printf '#!/bin/sh\nexit 0\n' > "$guide_repo/web/server"
+chmod +x "$guide_repo/web/server"
+printf 'run/\n' > "$guide_repo/.gitignore"
+printf '{"jobs": [%s]}\n' "$(awk '/^```text$/ { on = 1; next } /^```$/ { on = 0 } on && /^{"label": "com.example.web"/' "$GUIDE" | head -1)" > "$guide_repo/.pierless/jobs.json"
+git -C "$guide_repo" add -A
+git -C "$guide_repo" -c user.email=t@example.com -c user.name=t commit -q -m guide
+guide_new="$(git -C "$guide_repo" rev-parse HEAD)"
+(cd "$guide_repo" && sh web/start.sh)
+assert_eq "$guide_new" "$(cat "$guide_repo/run/web.commit")" "prove, guide example: the start script writes the commit it runs"
+marks="$(new_tmpdir)/marks"
+mkdir -p "$marks"
+echo "restarted $(date +%s) 100" > "$marks/com.example.web@$guide_new"
+run_jobs prove "$guide_repo" "$guide_new" "$marks" "$marks/../proof.json"
+assert_contains "$JOBS_OUT" "com.example.web: proven $guide_new" "prove, guide example: the entry is proven by that file"
+assert_empty "$(git -C "$guide_repo" status --porcelain)" "prove, guide example: the proof file stays out of git"
+
+# Nothing restarted: no output and no result file.
+marks="$(new_tmpdir)/marks"
+mkdir -p "$marks"
+: > "$marks/com.example.web@$prove_new"
+run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../none.json"
+assert_exit 0 "$JOBS_EXIT" "prove, nothing restarted: exits 0"
+assert_empty "$JOBS_OUT" "prove, nothing restarted: prints nothing"
+assert_true "$([ ! -e "$marks/../none.json" ]; echo $?)" "prove, nothing restarted: writes no result file"
+marks="$(fresh_marks com.example.web)"
+blocked="$(new_tmpdir)/file"
+: > "$blocked"
+run_jobs prove "$prove_repo" "$prove_new" "$marks" "$blocked/proof.json"
+assert_contains "$JOBS_OUT" "cannot write the result file $blocked/proof.json" "prove, result file cannot be written: says so"
+run_jobs prove "$prove_repo" "$prove_new" "$marks"
+assert_exit 64 "$JOBS_EXIT" "prove: three arguments are refused"
 unstub_bin launchctl
 
 # --- drain: a due job gets its signal and finishes its work on the old code -
@@ -481,7 +682,7 @@ case "$*" in
 esac
 exit 0'
 export DRAIN_PID=4242 DRAIN_FAIL=""
-DRAIN_JOB='{"label": "com.example.queue", "paths": ["web"], "mode": "drain", "drain": {"signal": "USR2", "seconds": 600}, "proof": {"file": "run/queue.commit", "seconds": 30}}'
+DRAIN_JOB='{"label": "com.example.queue", "paths": ["web"], "mode": "drain", "drain": {"signal": "USR2", "seconds": 600}, "proof": {"file": "run/queue.commit", "seconds": 1}}'
 
 # signals LABEL — the number of launchctl kill calls for LABEL.
 signals() {
@@ -523,7 +724,10 @@ printf '%s %s %s %s\n' "$c" "$(( $(date +%s) - 900 ))" "$p" "$n" > "$drain_recor
 : > "$LAUNCHCTL_CALLS_LOG"
 dev_change web/app.sh
 run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
-assert_exit 0 "$DEPLOY_EXIT" "drain, too old: exits 0"
+# The forced end is a restart, so the proof step reads the job; this fake
+# job never writes its commit, so it is not proven and the step fails.
+assert_exit 2 "$DEPLOY_EXIT" "drain, too old: the job is read after the forced end, and is not proven"
+assert_contains "$DEPLOY_LOG" "proof: com.example.queue: not proven: nothing, expected " "drain, too old: the proof line"
 assert_eq "1" "$(kicks com.example.queue)" "drain, too old: one forced end"
 assert_eq "0" "$(signals com.example.queue)" "drain, too old: no second signal"
 assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: forced after 9" "drain, too old: the line says forced"
@@ -547,7 +751,8 @@ apply_fixture "$DRAIN_JOB"
 : > "$LAUNCHCTL_CALLS_LOG"
 dev_change web/app.sh
 run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none DRAIN_PID=
-assert_exit 0 "$DEPLOY_EXIT" "drain, not running: exits 0"
+assert_exit 2 "$DEPLOY_EXIT" "drain, not running: the started job is read, and is not proven"
+assert_contains "$DEPLOY_LOG" "proof: com.example.queue: not proven: nothing, expected " "drain, not running: the proof line"
 assert_eq "1" "$(grep -c "^launchctl kickstart gui/[0-9]*/com.example.queue\$" "$LAUNCHCTL_CALLS_LOG")" "drain, not running: the job is started"
 assert_eq "0" "$(signals com.example.queue)" "drain, not running: no signal"
 assert_eq "0" "$(kicks com.example.queue)" "drain, not running: no kickstart -k"
@@ -577,11 +782,19 @@ mkdir -p "$drain_repo/run"
 echo "${d1:0:12}" > "$drain_repo/run/queue.commit"
 run_jobs apply "$drain_repo" "$d1" "$d2" "$dmarks"
 assert_eq "com.example.queue: drain: signalled (SIGUSR2)" "$JOBS_OUT" "drain direct, proof shows the commit: the drain closed, and the newer commit opens one"
+run_jobs prove "$drain_repo" "$d2" "$dmarks" "$dmarks/../proof.json"
+assert_exit 0 "$JOBS_EXIT" "drain direct, open drain: prove exits 0"
+assert_contains "$JOBS_OUT" "com.example.queue: draining" "drain direct, open drain: prove says draining"
 assert_contains "$(cat "$dmarks/com.example.queue@drain")" "$d2 " "drain direct, proof shows the commit: the new record names the newer commit"
 rm -f "$drain_repo/run/queue.commit"
 DRAIN_PID=7777 run_jobs apply "$drain_repo" "$d1" "$d2" "$dmarks"
 assert_eq "com.example.queue: left: restarted for this commit already" "$JOBS_OUT" "drain direct, run again after the job came back: no second signal for the commit"
 assert_eq "1" "$([ -e "$dmarks/com.example.queue@drain" ] && echo 0 || echo 1)" "drain direct, the job came back: the record is removed"
+echo "$d2" > "$drain_repo/run/queue.commit"
+run_jobs prove "$drain_repo" "$d2" "$dmarks" "$dmarks/../proof.json"
+assert_eq "com.example.queue: proven $d2
+1 job(s): 1 proven, 0 running (no commit proof), 0 draining, 0 not proven" "$JOBS_OUT" "drain direct, the drain ended: its proof is read"
+rm -f "$drain_repo/run/queue.commit"
 dfail="$(new_tmpdir)/marks"
 DRAIN_FAIL="kill" run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
 assert_exit 1 "$JOBS_EXIT" "drain direct, signal fails: exits 1"
@@ -646,11 +859,11 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit $?
 fi
 
-# schema_check JSON — prints "valid" or the first schema error. A small
+# schema_check JSON [SCHEMA] — prints "valid" or the first schema error. A small
 # validator for the keywords docs/jobs.schema.json uses; any other keyword
 # is an error, so the schema cannot pass by being misread.
 schema_check() {
-  python3 - "$SCHEMA" "$1" <<'PY'
+  python3 - "${2:-$SCHEMA}" "$1" <<'PY'
 import json, re, sys
 schema = json.load(open(sys.argv[1]))
 doc = json.loads(sys.argv[2])
@@ -743,8 +956,17 @@ assert_contains "$(schema_check '{"jobs": [{"label": "a", "paths": ["x"], "mode"
 assert_contains "$(schema_check '{"jobs": [{"label": "a", "paths": ["x"], "mode": "restart", "proof": {"file": "f", "command": "c", "seconds": 1}}]}')" "matches 2 of oneOf" "schema: a proof with file and command fails"
 assert_contains "$(schema_check '{"jobs": [{"label": "a", "paths": ["x"], "mode": "restart", "proof": {"file": "f", "seconds": 0}}]}')" "below 1" "schema: zero seconds fails"
 
+assert_eq "valid" "$(schema_check '{"jobs": [{"label": "a", "paths": ["x"], "mode": "restart"}]}')" "schema: a job with no proof passes"
+PROOF_SCHEMA="$REPO_ROOT/docs/proof.schema.json"
+require_script "$PROOF_SCHEMA"
+assert_eq "valid" "$(schema_check "$(cat "$plain_result")" "$PROOF_SCHEMA")" "proof schema: a result with a job that has no proof check passes"
+assert_eq "valid" "$(schema_check "$(cat "$draining_result")" "$PROOF_SCHEMA")" "proof schema: a result with a proven and a draining job passes"
+assert_eq "2" "$(grep -c '"label"' "$draining_result")" "proof schema: one entry for each job"
+assert_contains "$(schema_check '{"commit": "abc", "time": "t", "ok": true, "jobs": [{"label": "a", "result": "fine", "proof": "file", "read": ""}]}' "$PROOF_SCHEMA")" "not one of" "proof schema: an unknown result fails"
+assert_contains "$(schema_check '{"commit": "abc", "time": "t", "ok": true, "jobs": [{"label": "a", "result": "proven", "proof": "file"}]}' "$PROOF_SCHEMA")" "read is required" "proof schema: an entry with no read value fails"
+
 # --- nothing of a real system in the job file pieces -----------------------
-for f in "$JOBS_SCRIPT" "$SCHEMA" "$GUIDE" "$HERE/jobs.test.sh"; do
+for f in "$JOBS_SCRIPT" "$SCHEMA" "$PROOF_SCHEMA" "$GUIDE" "$HERE/jobs.test.sh"; do
   assert_not_contains "$(grep -o 'com\.[a-z]*\.' "$f" | sort -u | grep -v '^com\.example\.$')" "com." "$(basename "$f"): every label is a com.example one"
 done
 

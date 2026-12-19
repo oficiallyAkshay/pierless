@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/oficiallyAkshay/pierless/main/docs/proof.schema.json",
+  "title": "Pierless proof result (proof.json in the state folder)",
+  "description": "What the proof step of the last deploy that restarted a job read: one entry for each restarted or draining job. Guide: docs/jobs.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["commit", "time", "ok", "jobs"],
+  "properties": {
+    "commit": {
+      "description": "The commit the deploy moved to, which each job must run.",
+      "type": "string",
+      "minLength": 1
+    },
+    "time": {
+      "description": "When the proof step ended, in UTC (ISO 8601).",
+      "type": "string",
+      "minLength": 1
+    },
+    "ok": {
+      "description": "false when a job is not proven; the deploy step then failed.",
+      "type": "boolean"
+    },
+    "jobs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "result", "proof", "read"],
+        "properties": {
+          "label": { "type": "string", "minLength": 1 },
+          "result": { "enum": ["proven", "running (no commit proof)", "draining", "not proven"] },
+          "proof": {
+            "description": "The kind of proof check: a file, a command, or none (launchd's state and pid only).",
+            "enum": ["file", "command", "none"]
+          },
+          "read": {
+            "description": "What the check read last: the commit, or for no proof check the pid. Empty for a draining job.",
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
