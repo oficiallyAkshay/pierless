@@ -116,7 +116,14 @@ jobs:
           # with the newest release tag, which needs the tags.
           fetch-depth: 0
           persist-credentials: false
-      - run: bash tests/run.sh
+      # The suite runs on the bash a Mac ships, 3.2 (no associative
+      # arrays), not a newer one the runner image adds to PATH.
+      - name: Put the system bash first on PATH
+        run: echo "/bin" >> "$GITHUB_PATH"
+      - name: Tests, on bash 3.2
+        run: |
+          bash --version | head -n 1 | grep -F 'version 3.2'
+          bash tests/run.sh
       - name: Render and lint the launchd template
         # plutil is macOS-only, and so is everything the plist drives.
         run: |

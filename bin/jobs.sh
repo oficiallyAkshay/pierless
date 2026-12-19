@@ -9,6 +9,14 @@
 #                                 COMMIT) and print one line per job
 #   jobs.sh plan REPO OLD NEW     print what a deploy from OLD to NEW would do
 #                                 to each job; changes nothing
+#   jobs.sh apply REPO OLD NEW MARKS
+#                                 the apply step of a deploy from OLD to NEW
+#                                 (the checkout's HEAD): restarts each due
+#                                 job in restart mode once for NEW, with
+#                                 launchctl kickstart -k, and prints one line
+#                                 per job. MARKS is the marker folder, outside
+#                                 every checkout. Exits 1 when a restart
+#                                 failed.
 #
 # A missing file means "no apply step": check prints nothing and exits 0. A
 # file that is not valid JSON, names an unknown field, repeats a label, has
@@ -17,6 +25,9 @@
 #
 # PIERLESS_JOBS_OFF  space-separated labels this Mac never restarts, or
 #                    "all". plan prints "leave: switched off" for them.
+# PIERLESS_SERVICES_DIR  the repository's folder of launchd plists. apply
+#                    counts a change to <label>.plist there as due, and
+#                    leaves the restart to the reload the deploy already did.
 #
 # The file is parsed by the awk program below (awk ships with macOS), so
 # reading it needs no new tool. Strings may not hold \n, \t or \u escapes:
@@ -27,11 +38,13 @@ set -uo pipefail
 JOBS_FILE=".pierless/jobs.json"
 US=$'\037'   # field separator of a job record
 RS_PATHS=$'\036'   # separator of the paths inside a record
+MARKER_DAYS=30     # apply removes restart markers older than this
 
 usage() {
   cat <<'USAGE'
 usage: jobs.sh check REPO [COMMIT]
        jobs.sh plan REPO OLD NEW
+       jobs.sh apply REPO OLD NEW MARKS
 USAGE
 }
 
@@ -271,25 +284,41 @@ cmd_check() {
   done <<< "${JOBS}"; :
 }
 
+# leave_reason OFF LABEL DUE — prints why a job is left alone (off in the
+# file, switched off on this Mac, or not due), or nothing when it is due.
+leave_reason() {
+  local off_list=" ${PIERLESS_JOBS_OFF:-} "
+  if [ "$1" = "true" ]; then
+    echo "off in the file"
+  elif [ "${off_list}" != "${off_list/ all /}" ] || [ "${off_list}" != "${off_list/ $2 /}" ]; then
+    echo "switched off"
+  elif [ "$3" != "due" ]; then
+    echo "no change under its paths"
+  fi
+}
+
+# check_commit REPO COMMIT — exits 64 when COMMIT is not a commit in REPO.
+check_commit() {
+  git -C "$1" rev-parse --verify --quiet "$2^{commit}" >/dev/null \
+    || { echo "pierless: $2 is not a commit in $1" >&2; exit 64; }
+}
+
 cmd_plan() {
   [ $# -eq 3 ] || { usage >&2; exit 64; }
-  local repo="$1" old="$2" new="$3" changed off_list label mode signal drain kind value proof off paths
-  git -C "${repo}" rev-parse --verify --quiet "${old}^{commit}" >/dev/null \
-    || { echo "pierless: ${old} is not a commit in ${repo}" >&2; exit 64; }
+  local repo="$1" old="$2" new="$3" changed due reason label mode signal drain kind value proof off paths
+  check_commit "${repo}" "${old}"
   read_jobs "${repo}" "${new}"
   if [ -z "${JOBS}" ]; then
     echo "no ${JOBS_FILE} at ${new}: no apply step"
     return 0
   fi
   changed="$(git -C "${repo}" diff --name-only --no-renames "${old}" "${new}")"
-  off_list=" ${PIERLESS_JOBS_OFF:-} "
   while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
-    if [ "${off}" = "true" ]; then
-      echo "${label}: leave: off in the file"
-    elif [ "${off_list}" != "${off_list/ all /}" ] || [ "${off_list}" != "${off_list/ ${label} /}" ]; then
-      echo "${label}: leave: switched off"
-    elif ! job_changed "${paths}" "${changed}"; then
-      echo "${label}: leave: no change under its paths"
+    due=""
+    job_changed "${paths}" "${changed}" && due=due
+    reason="$(leave_reason "${off}" "${label}" "${due}")"
+    if [ -n "${reason}" ]; then
+      echo "${label}: leave: ${reason}"
     elif [ "${mode}" = "drain" ]; then
       echo "${label}: drain (${signal}, up to ${drain}s)"
     else
@@ -298,12 +327,95 @@ cmd_plan() {
   done <<< "${JOBS}"; :
 }
 
+# prune_markers MARKS — removes the markers older than MARKER_DAYS. GNU stat
+# first, as in bin/deploy.sh; a file whose age is unknown is kept.
+prune_markers() {
+  local now mark mtime
+  now="$(date +%s)"
+  for mark in "$1"/*@*; do
+    mtime="$(stat -c %Y "${mark}" 2>/dev/null || stat -f %m "${mark}" 2>/dev/null)"
+    case "${mtime}" in *[!0-9]*|"") continue ;; esac
+    [ $((now - mtime)) -gt $((MARKER_DAYS * 86400)) ] && rm -f "${mark}"
+  done
+}
+
+# cmd_apply REPO OLD NEW MARKS — restarts each due job once for NEW.
+# A job is due when a changed file is under its paths, or its own
+# <label>.plist under PIERLESS_SERVICES_DIR changed (the deploy's reload
+# already restarted it, so it is not restarted again). Before a restart the
+# marker MARKS/<label>@<NEW> is written, so a deploy that runs again for NEW
+# (a retry, a resumed deploy) leaves the job alone; a failed restart removes
+# its marker, so the next run tries again. A job that is not loaded or is
+# disabled is left alone: apply never loads or enables a job. With no job
+# file at OLD (the first deploy after the file appears) there is no earlier
+# commit: nothing is restarted and every marker for NEW is written.
+cmd_apply() {
+  [ $# -eq 4 ] || { usage >&2; exit 64; }
+  local repo="$1" old="$2" new="$3" marks="$4" changed due reason uid disabled="" err failed=0
+  local label mode signal drain kind value proof off paths definition services="${PIERLESS_SERVICES_DIR:-}"
+  check_commit "${repo}" "${old}"
+  read_jobs "${repo}" "${new}"
+  [ -n "${JOBS}" ] || return 0
+  mkdir -p "${marks}" 2>/dev/null
+  prune_markers "${marks}"
+  if ! git -C "${repo}" cat-file -e "${old}:${JOBS_FILE}" 2>/dev/null; then
+    echo "first deploy with ${JOBS_FILE}: no earlier commit, so no job is restarted; markers are written for ${new}"
+    while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
+      : > "${marks}/${label}@${new}" 2>/dev/null
+      echo "${label}: left: first deploy with the job file"
+    done <<< "${JOBS}"; :
+    return 0
+  fi
+  changed="$(git -C "${repo}" diff --name-only --no-renames "${old}" "${new}")"
+  uid="$(id -u)"
+  while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
+    due="" definition=""
+    if [ -n "${services}" ]; then
+      case $'\n'"${changed}"$'\n' in *$'\n'"${services%/}/${label}.plist"$'\n'*) definition=changed ;; esac
+    fi
+    { [ -n "${definition}" ] || job_changed "${paths}" "${changed}"; } && due=due
+    reason="$(leave_reason "${off}" "${label}" "${due}")"
+    if [ -n "${reason}" ]; then
+      echo "${label}: left: ${reason}"
+    elif [ -e "${marks}/${label}@${new}" ]; then
+      echo "${label}: left: restarted for this commit already"
+    elif [ -n "${definition}" ]; then
+      : > "${marks}/${label}@${new}" 2>/dev/null
+      echo "${label}: left: its definition file changed, and the reload restarted it"
+    elif [ "${mode}" = "drain" ]; then
+      echo "${label}: left: drain mode is not built yet"
+    else
+      [ -n "${disabled}" ] || disabled="$(launchctl print-disabled "gui/${uid}" 2>/dev/null)."
+      case "${disabled}" in
+        *"\"${label}\" => disabled"*|*"\"${label}\" => true"*)
+          echo "${label}: left: switched off (disabled)"; continue ;;
+      esac
+      if ! launchctl print "gui/${uid}/${label}" >/dev/null 2>&1; then
+        echo "${label}: left: switched off (not loaded)"
+        continue
+      fi
+      if ! : > "${marks}/${label}@${new}" 2>/dev/null; then
+        echo "${label}: failed: cannot write its marker in ${marks}, so it is not restarted"
+        failed=1
+      elif err="$(launchctl kickstart -k "gui/${uid}/${label}" 2>&1)"; then
+        echo "${label}: restarted"
+      else
+        rm -f "${marks}/${label}@${new}"
+        echo "${label}: failed: launchctl kickstart -k: ${err//$'\n'/ }"
+        failed=1
+      fi
+    fi
+  done <<< "${JOBS}"; :
+  return "${failed}"
+}
+
 [ $# -ge 1 ] || { usage >&2; exit 64; }
 VERB="$1"
 shift
 case "${VERB}" in
   check) cmd_check "$@" ;;
   plan) cmd_plan "$@" ;;
+  apply) cmd_apply "$@" ;;
   --help|-h|help) usage ;;
   *) usage >&2; exit 64 ;;
 esac
