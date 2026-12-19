@@ -24,7 +24,7 @@ jobs:
     runs-on: [self-hosted, macOS, pierless]
     timeout-minutes: 30 # a hung deploy ends and alerts; the lock wait alone may take 10
     steps:
-      - uses: oficiallyAkshay/pierless@78412f25af43d0959edc784b8be3a6f8be6dee68 # v1.0.4
+      - uses: oficiallyAkshay/pierless@2c83d93a7d5103400df6ce81cc8c4da87e7ca2fe # v1.0.5
         with:
           repo: /Users/you/myapp                   # path to the live checkout on this Mac; replace with your own absolute path
           install: ""                              # "" = npm install where package(-lock).json changed; "none" disables
