@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# tests/undo.test.sh — bin/deploy.sh: the undo ("undo": true in the job
+# file). A job not proven on a new commit puts the checkout back on its last
+# good commit, restarts and proves the job there, and holds it there until a
+# newer commit; each safety limit refuses the undo and says why.
+#
+# No associative arrays and no `set -u`: macOS's bash 3.2 (see tests/lib.sh).
+
+set -o pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tests/lib.sh
+source "$HERE/lib.sh"
+# shellcheck source=tests/deploy-fixture.sh
+source "$HERE/deploy-fixture.sh"
+
+# The fake launchctl reports every job loaded and records every call. No
+# test calls the real launchctl.
+LAUNCHCTL_CALLS_LOG="$(new_tmpdir)/launchctl.calls"
+export LAUNCHCTL_CALLS_LOG
+stub_bin launchctl 'echo "launchctl $*" >> "$LAUNCHCTL_CALLS_LOG"; exit 0'
+
+# The job prints the checkout's commit, unless web/broken is in the
+# checkout: then it never reports a commit, like a job in a crash loop.
+PROVES_UNLESS_BROKEN='test -f web/broken || git rev-parse HEAD'
+
+# undo_fixture UNDO PROOF — a fresh fixture whose first deploy pulls a job
+# file with "undo": UNDO and one job, com.example.web, on web/ with the
+# proof command PROOF. Its state is in UNDO_STATE; GOOD is that first
+# commit, recorded as the last good one.
+undo_fixture() {
+  new_fixture
+  UNDO_STATE="$(new_tmpdir)/state"
+  (
+    cd "$DEV" || exit 1
+    mkdir -p .pierless web
+    printf '{"undo": %s, "jobs": [{"label": "com.example.web", "paths": ["web"], "mode": "restart", "proof": {"command": "%s", "seconds": 1}}]}\n' "$1" "$2" > .pierless/jobs.json
+    echo one > web/app.sh
+    git add -A
+    git commit -q -m "job file"
+    git push -q origin main
+  )
+  deploy_undo
+  GOOD="$(git -C "$DEV" rev-parse HEAD)"
+  assert_exit 0 "$DEPLOY_EXIT" "fixture: the first deploy exits 0"
+  assert_eq "$GOOD" "$(cat "$UNDO_STATE/last-good-sha")" "fixture: the clean deploy is recorded as the last good commit"
+  : > "$LAUNCHCTL_CALLS_LOG"
+}
+
+# deploy_undo [KEY=VALUE...] — one deploy with the fixture's state.
+deploy_undo() {
+  run_deploy env PIERLESS_STATE_DIR="$UNDO_STATE" PIERLESS_INSTALL=none PIERLESS_PROOF_POLL=0.1 "$@"
+}
+
+# push_broken — DEV pushes a commit that adds web/broken; BAD is its commit.
+push_broken() {
+  (
+    cd "$DEV" || exit 1
+    echo broken > web/broken
+    git add web/broken
+    git commit -q -m "break the job"
+    git push -q origin main
+  )
+  BAD="$(git -C "$DEV" rev-parse HEAD)"
+}
+
+host_head() { git -C "$HOST" rev-parse HEAD; }
+last_line() { printf '%s\n' "$DEPLOY_LOG" | tail -n 1 | sed 's/^\[[^]]*\] //'; }
+kicks() { grep -c "kickstart -k gui/[0-9]*/com.example.web\$" "$LAUNCHCTL_CALLS_LOG"; }
+
+# --- a job that never reports the new commit: undo to the last good one -----
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+push_broken
+deploy_undo
+assert_exit 2 "$DEPLOY_EXIT" "undo: the deploy step fails"
+assert_eq "$GOOD" "$(host_head)" "undo: the checkout is on the last good commit"
+assert_empty "$(git -C "$HOST" status --porcelain)" "undo: the checkout is clean"
+assert_eq "2" "$(kicks)" "undo: the job is restarted for the failed commit, then for the last good one"
+assert_contains "$DEPLOY_LOG" "proof: com.example.web: not proven:" "undo: the failed commit's proof line"
+assert_contains "$DEPLOY_LOG" "undo proof: com.example.web: proven $GOOD" "undo: the job is proven on the last good commit"
+assert_contains "$DEPLOY_LOG" "UNDO: $BAD failed its proof; not proven: com.example.web" "undo: the block names the failed commit and the job"
+assert_contains "$DEPLOY_LOG" "UNDO: the checkout is on $GOOD, the last good commit; its hooks passed and its jobs are proven" "undo: the block names the last good commit"
+assert_contains "$DEPLOY_LOG" "UNDO: revert it in the repository: git revert --no-edit $GOOD..$BAD" "undo: the block gives the revert line"
+assert_eq "EXIT 2: $BAD undone (not proven: com.example.web); the checkout is on $GOOD; revert it: git revert --no-edit $GOOD..$BAD" "$(last_line)" "undo: the last line, which the alert quotes, holds all of it"
+assert_eq "$BAD $GOOD" "$(cat "$UNDO_STATE/held")" "undo: the hold is recorded outside the checkout"
+assert_eq "$GOOD" "$(cat "$UNDO_STATE/last-hooked-sha")" "undo: the hook marker is the last good commit"
+assert_eq "$GOOD" "$(cat "$UNDO_STATE/last-good-sha")" "undo: the last good commit stays"
+
+# The revert line undoes the commits in the repository: run in DEV, it
+# brings back the last good commit's files.
+git -C "$DEV" config user.email "dev@example.com"
+git -C "$DEV" config user.name "dev"
+undo_revert="$(last_line)"
+undo_revert="${undo_revert##*revert it: }"
+( cd "$DEV" && eval "$undo_revert" ) >/dev/null 2>&1
+assert_empty "$(git -C "$DEV" diff "$GOOD" HEAD --name-only)" "undo: the revert line, run in the repository, restores the last good tree"
+git -C "$DEV" reset -q --hard "$BAD"
+
+# A second deploy of the same failed commit does nothing and says why.
+: > "$LAUNCHCTL_CALLS_LOG"
+deploy_undo
+assert_exit 0 "$DEPLOY_EXIT" "held: a deploy of the failed commit exits 0"
+assert_eq "$GOOD" "$(host_head)" "held: the checkout stays on the last good commit"
+assert_eq "0" "$(kicks)" "held: no restart"
+assert_contains "$(last_line)" "HELD: the checkout stays on $GOOD, the last good commit: $BAD was undone" "held: the log says why nothing is deployed"
+assert_eq "false" "$(gh_output_value deployed)" "held: no deploy is reported"
+DEPLOY_ARGS=--dry-run deploy_undo
+assert_contains "$DEPLOY_STDOUT" "HELD: the checkout stays on $GOOD" "held: the dry run says the same"
+assert_not_contains "$DEPLOY_STDOUT" "fast-forward" "held: the dry run plans no fast-forward"
+
+# A newer commit clears the hold and deploys as usual.
+(
+  cd "$DEV" || exit 1
+  git rm -q web/broken
+  echo two >> web/app.sh
+  git commit -q -am "fix the job"
+  git push -q origin main
+)
+fixed="$(git -C "$DEV" rev-parse HEAD)"
+deploy_undo
+assert_exit 0 "$DEPLOY_EXIT" "newer commit: the deploy exits 0"
+assert_eq "$fixed" "$(host_head)" "newer commit: the checkout is on it"
+assert_contains "$DEPLOY_LOG" "hold cleared: origin/main is no longer $BAD" "newer commit: the hold is cleared"
+assert_true "$([ ! -e "$UNDO_STATE/held" ]; echo $?)" "newer commit: no hold is left"
+assert_contains "$DEPLOY_LOG" "proof: com.example.web: proven $fixed" "newer commit: the job is proven on it"
+assert_eq "$fixed" "$(cat "$UNDO_STATE/last-good-sha")" "newer commit: it is the new last good commit"
+
+# --- undo off: the proof failure only fails the deploy ----------------------
+undo_fixture false "$PROVES_UNLESS_BROKEN"
+push_broken
+deploy_undo
+assert_exit 2 "$DEPLOY_EXIT" "undo off: the deploy step fails"
+assert_eq "$BAD" "$(host_head)" "undo off: the checkout stays on the new commit"
+assert_not_contains "$DEPLOY_LOG" "UNDO:" "undo off: no undo block"
+assert_eq "1" "$(kicks)" "undo off: one restart only"
+assert_true "$([ ! -e "$UNDO_STATE/held" ]; echo $?)" "undo off: no hold"
+assert_eq "$GOOD" "$(cat "$UNDO_STATE/last-good-sha")" "undo off: the failed commit is not recorded as good"
+
+# --- safety limits: no undo, and a clear report -----------------------------
+# refused CASE REASON — the deploy failed, the checkout stays on BAD, no hold,
+# and the block says why.
+refused() {
+  assert_exit 2 "$DEPLOY_EXIT" "$1: the deploy step fails"
+  assert_eq "$BAD" "$(host_head)" "$1: the checkout stays on the failed commit"
+  assert_true "$([ ! -e "$UNDO_STATE/held" ]; echo $?)" "$1: no hold"
+  assert_eq "1" "$(kicks)" "$1: no restart for an undo"
+  assert_contains "$DEPLOY_LOG" "UNDO: $BAD failed its proof; not proven: com.example.web" "$1: the block names the failed commit and the job"
+  assert_contains "$DEPLOY_LOG" "UNDO: no undo, $2; the checkout stays on $BAD" "$1: the block says why"
+  assert_contains "$(last_line)" "EXIT 2: jobs not proven on $BAD (com.example.web), and no undo: $2" "$1: the last line says why"
+}
+
+# No last good commit recorded (the first deploy).
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+rm -f "$UNDO_STATE/last-good-sha"
+push_broken
+deploy_undo
+refused "no last good commit" "no last good commit is recorded for this checkout (its first deploy)"
+
+# Uncommitted edits Pierless did not stash: a hook edits a tracked file.
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+push_broken
+deploy_undo PIERLESS_INSTALL="broken=echo edit >> app.sh"
+refused "uncommitted edits" "the checkout has uncommitted edits that Pierless did not stash"
+assert_contains "$(git -C "$HOST" status --porcelain)" "web/app.sh" "uncommitted edits: the edit is left in place"
+assert_contains "$DEPLOY_LOG" "UNDO: revert it in the repository: git revert --no-edit $GOOD..$BAD" "uncommitted edits: the block still gives the revert line"
+
+# Edits that Pierless stashed before the pull do not stop the undo.
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+echo local >> "$HOST/README.md"
+push_broken
+deploy_undo
+assert_eq "$GOOD" "$(host_head)" "stashed edits: the undo runs"
+assert_contains "$(git -C "$HOST" stash list)" "pierless park" "stashed edits: they stay in the stash"
+
+# A diverged checkout: a hook commits on the checkout, so it is no longer on
+# the failed commit.
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+push_broken
+deploy_undo PIERLESS_INSTALL="broken=git commit -q --allow-empty -m local"
+assert_exit 2 "$DEPLOY_EXIT" "diverged: the deploy step fails"
+assert_true "$([ "$(host_head)" != "$GOOD" ]; echo $?)" "diverged: the checkout is not moved to the last good commit"
+assert_true "$([ ! -e "$UNDO_STATE/held" ]; echo $?)" "diverged: no hold"
+assert_contains "$DEPLOY_LOG" "UNDO: no undo, the checkout has diverged: it is no longer on $BAD of origin/main" "diverged: the block says why"
+
+# A last good commit that is not an ancestor of the failed one (here a commit
+# beside it) is never used: the checkout never moves to it.
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+side="$(git -C "$HOST" commit-tree "$GOOD^{tree}" -p "$GOOD" -m side)"
+echo "$side" > "$UNDO_STATE/last-good-sha"
+push_broken
+deploy_undo
+refused "not an ancestor" "the last good commit $side is not an older commit of $BAD"
+assert_true "$([ "$(host_head)" != "$side" ]; echo $?)" "not an ancestor: the checkout is never on that commit"
+
+# The undo itself is not proven: the job never reports any commit. The
+# checkout stays on the last good commit, held, and nothing more changes.
+undo_fixture true "true"
+push_broken
+deploy_undo
+assert_exit 2 "$DEPLOY_EXIT" "undo not proven: the deploy step fails"
+assert_eq "$GOOD" "$(host_head)" "undo not proven: the checkout stays on the last good commit"
+assert_eq "2" "$(kicks)" "undo not proven: one restart for each commit, no more"
+assert_contains "$DEPLOY_LOG" "undo proof: com.example.web: not proven" "undo not proven: the undo's proof line"
+assert_contains "$DEPLOY_LOG" "UNDO: FAILED, the undo is not proven either on $GOOD: com.example.web; nothing more is changed" "undo not proven: the block reports both failures"
+assert_eq "EXIT 2: $BAD not proven (com.example.web), and the undo to $GOOD not proven either (com.example.web); revert it: git revert --no-edit $GOOD..$BAD" "$(last_line)" "undo not proven: the last line names both"
+assert_eq "$BAD $GOOD" "$(cat "$UNDO_STATE/held")" "undo not proven: the checkout is held"
+assert_eq "$GOOD" "$(cat "$UNDO_STATE/last-good-sha")" "undo not proven: the last good commit stays"
+
+test_summary_and_exit
