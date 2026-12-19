@@ -59,6 +59,8 @@ Every pulled deploy writes the commit it left and the commit it reached on its `
 
 **Preferred: revert on main.** Revert the bad commit in a pull request and merge it. The next deploy pulls the revert like any other commit, so the Mac, its hooks and its marker all move forward together. Nothing on the Mac changes by hand.
 
+**Automatic: the undo, for a job that is not proven.** With `"undo": true` in `.pierless/jobs.json`, a deploy whose restarted job does not come back on the new commit puts the checkout back on the last good commit itself, runs its hooks, restarts and proves the job there, holds it until a newer commit, and prints the `git revert` line to run. See [Undo](jobs.md#undo) for its limits.
+
 **Manual: reset the Mac to a named commit.** Use this only while the revert is not merged yet. On the Mac, in the checkout, run `git reset --hard <PIERLESS_FROM_SHA>`. Three things to know, all as the script behaves today:
 
 - The checkout is now behind `origin/main` again. The next deploy pulls the bad commit back unless the revert is on main by then.
