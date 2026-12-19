@@ -72,7 +72,8 @@
 # file, .pierless/jobs.json, is refused: no hook, reload or kickstart runs,
 # and the next run tries again; see docs/jobs.md). After the hooks, the
 # apply step restarts each job of that file whose code changed, once per
-# commit; a failed restart exits 2 like a failed hook.
+# commit, and the proof step waits for each to run the new commit; a failed
+# restart or a job not proven exits 2 like a failed hook.
 #
 # Safety: never force-pushes or resets. The working tree is left alone
 # until we already know a fast-forward is about to happen — up to date,
@@ -380,12 +381,21 @@ check_jobs() {
 # job of the job file whose code changed between PRE and HEAD, once for
 # HEAD. Its markers sit in PIERLESS_STATE_DIR/restarted, outside the
 # checkout. One log line per job; a failed restart fails the deploy like a
-# failed hook, and its line names the job and the launchctl error.
+# failed hook, and its line names the job and the launchctl error. Then the
+# proof step (bin/jobs.sh prove) waits for each restarted job to run HEAD,
+# logs one "proof:" line per job and a summary, and writes the same to
+# PIERLESS_STATE_DIR/proof.json; a job not proven fails the deploy too.
 apply_jobs() {
   local out rc=0 line
   out="$(bash "${PIERLESS_BIN}/jobs.sh" apply "${REPO}" "$1" "$2" "${PIERLESS_STATE_DIR}/restarted" 2>&1)" || rc=$?
   while IFS= read -r line; do
     [ -n "${line}" ] && log "apply: ${line}"
+  done <<< "${out}"; :
+  [ "${rc}" -eq 0 ] || HOOK_FAILED=1
+  rc=0
+  out="$(bash "${PIERLESS_BIN}/jobs.sh" prove "${REPO}" "$2" "${PIERLESS_STATE_DIR}/restarted" "${PIERLESS_STATE_DIR}/proof.json" 2>&1)" || rc=$?
+  while IFS= read -r line; do
+    [ -n "${line}" ] && log "proof: ${line}"
   done <<< "${out}"; :
   [ "${rc}" -eq 0 ] || HOOK_FAILED=1
 }

@@ -4,7 +4,7 @@ A merged fix is on disk, but a launchd job that is still running keeps the old c
 
 The file is `.pierless/jobs.json` in your repository. Pierless reads it from the checkout it just pulled. [jobs.schema.json](jobs.schema.json) is its schema; point an editor at it with a `$schema` field.
 
-Pierless checks the file on every deploy, and after the pull and its hooks it restarts the jobs in `restart` mode whose code changed and sends the jobs in `drain` mode their signal. `pierless plan` shows what a deploy would do to each job. No deploy waits for a proof yet: a drain reads the proof file only to see that the job came up on the new code.
+Pierless checks the file on every deploy, and after the pull and its hooks it restarts the jobs in `restart` mode whose code changed and sends the jobs in `drain` mode their signal. Then it waits for each restarted job to prove that it runs the new commit. `pierless plan` shows what a deploy would do to each job.
 
 ## Fields
 
@@ -14,7 +14,7 @@ Each entry of `jobs` is one launchd job:
 - `paths`: the folders, files or globs the job loads, relative to the repository root. A change under any of them restarts the job. A `*` in a glob also matches across folders. A path that starts with `/` or `~`, or holds a `..` step, is refused.
 - `mode`: `restart` ends the job and starts it now. `drain` sends a signal and lets the job finish its work first.
 - `drain`: for `mode: drain` only. `signal` is the signal name (such as `TERM` or `USR2`), and `seconds` is the longest time the job may take to finish.
-- `proof`: how Pierless reads the commit the job runs. Give `file`, a file the job writes its commit to, or `command`, a command that prints it. `seconds` is the longest wait for the new commit to show.
+- `proof`: optional. How Pierless reads the commit the job runs. Give `file`, a file the job writes its commit to, or `command`, a command that prints it. `seconds` is the longest wait for the new commit to show. See [Proof](#proof).
 - `off`: optional. `true` means Pierless never restarts this job.
 
 ## Example
@@ -57,7 +57,7 @@ A repository with no job file deploys as before. A job file that is wrong stops 
 pierless: .pierless/jobs.json refused — job 2 (com.example.queue): mode drain needs drain.signal
 ```
 
-Pierless refuses a file that is not valid JSON, names an unknown field, repeats a label, has a path that leaves the repository, or has `mode: drain` with no signal. Fix the file and merge again: every later deploy tries again until the file passes.
+Pierless refuses a file that is not valid JSON, names an unknown field, repeats a label, has a path that leaves the repository, has `mode: drain` with no signal, or has a `proof` with neither `file` nor `command`. Fix the file and merge again: every later deploy tries again until the file passes.
 
 To read the file in your checkout yourself, run `bin/jobs.sh check <checkout>`. It prints one line per job, or the reason the file is refused.
 
@@ -153,6 +153,51 @@ async function main() {
 
 main();
 ```
+
+## Proof
+
+A restart command that returns zero does not prove that the job runs the new code. The job can fail to start, crash in a loop, or start from a stale path. So after the restarts, Pierless reads each restarted job's proof check until it gives the new commit.
+
+- `file`: the job writes the commit it runs to this file when it starts. A relative path is read from the repository root; a path that starts with `/` or `~/` is read as it is. Pierless reads the first line. Keep a file inside the checkout out of git (list it in `.gitignore`): an untracked file there would be parked by the next deploy.
+- `command`: Pierless runs the command in the repository root and reads the first line it prints. The command must return at once; it asks the job, it does not wait for it.
+
+The value proves the job when it is the full new commit, or a prefix of it of at least 7 characters. Spaces are ignored. Each job waits up to its own `proof.seconds` from its restart. All restarted jobs share one wait, which reads them about once a second and ends as soon as the last one is read.
+
+A made-up job that writes its commit at start. Its launchd job runs `web/start.sh` with the checkout as its working folder:
+
+```sh
+#!/bin/sh
+# web/start.sh: record the commit this process runs, then start the server.
+mkdir -p run
+git rev-parse HEAD > run/web.commit
+exec ./web/server
+```
+
+Its entry in the job file, with `run/` in `.gitignore`:
+
+```text
+{"label": "com.example.web", "paths": ["web"], "mode": "restart", "proof": {"file": "run/web.commit", "seconds": 30}}
+```
+
+A job with no `proof` is checked the plain way: launchd must report it running, under a process id other than the one before the restart, and the job must keep that process id for a short settle time (5 seconds). It waits up to 30 seconds. This proof is weaker, so its line says so.
+
+A `drain` job with an open drain is not read and does not fail the deploy: its line says `draining`. Its proof is read when the drain ends, on a later deploy: the deploy that sees the new process, or the one that ends the drain by force.
+
+Each deploy logs one line for each restarted job, then one summary line:
+
+```text
+proof: com.example.web: proven 3f1c2a9e5b7d4c6a8e0f1b2c3d4e5f6a7b8c9d0e
+proof: com.example.cache: running (no commit proof)
+proof: com.example.queue: draining
+proof: com.example.api: not proven: 9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b, expected 3f1c2a9e5b7d4c6a8e0f1b2c3d4e5f6a7b8c9d0e
+proof: 4 job(s): 1 proven, 1 running (no commit proof), 1 draining, 1 not proven
+```
+
+A job that is not proven fails the deploy step with exit 2, like a failed hook. Pierless does not restart it again for that commit, and does not undo the deploy. A later deploy of the same commit reads its proof again; a proven job is not read again.
+
+The same result is written as JSON to `proof.json` in the state folder (`~/.pierless` by default), outside every checkout, so a status page or a later step can read it. [proof.schema.json](proof.schema.json) is its schema. It holds the commit, the time, `ok` (false when a job is not proven), and one entry for each job with its `result`, the kind of `proof`, and what was `read`. A deploy that restarts no job leaves the file as it was.
+
+`PIERLESS_PROOF_WAIT` (default 30), `PIERLESS_PROOF_SETTLE` (default 5) and `PIERLESS_PROOF_POLL` (default 1) set the wait of a job with no proof check, its settle time, and the seconds between two reads.
 
 ## Plan
 

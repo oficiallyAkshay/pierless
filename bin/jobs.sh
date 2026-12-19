@@ -18,6 +18,12 @@
 #                                 line per job. MARKS is the marker folder,
 #                                 outside every checkout. Exits 1 when a
 #                                 launchctl call failed.
+#   jobs.sh prove REPO NEW MARKS RESULT
+#                                 the proof step, run after apply: waits for
+#                                 each job apply restarted for NEW to run
+#                                 NEW, prints one line per job and a summary,
+#                                 and writes the same as JSON to RESULT.
+#                                 Exits 1 when a job is not proven.
 #
 # A missing file means "no apply step": check prints nothing and exits 0. A
 # file that is not valid JSON, names an unknown field, repeats a label, has
@@ -29,6 +35,10 @@
 # PIERLESS_SERVICES_DIR  the repository's folder of launchd plists. apply
 #                    counts a change to <label>.plist there as due, and
 #                    leaves the restart to the reload the deploy already did.
+# PIERLESS_PROOF_WAIT  seconds prove waits for a job with no proof check
+#                    (default 30); PIERLESS_PROOF_SETTLE the seconds such a
+#                    job must stay up (default 5); PIERLESS_PROOF_POLL the
+#                    seconds between two reads (default 1).
 #
 # The file is parsed by the awk program below (awk ships with macOS), so
 # reading it needs no new tool. Strings may not hold \n, \t or \u escapes:
@@ -46,6 +56,7 @@ usage() {
 usage: jobs.sh check REPO [COMMIT]
        jobs.sh plan REPO OLD NEW
        jobs.sh apply REPO OLD NEW MARKS
+       jobs.sh prove REPO NEW MARKS RESULT
 USAGE
 }
 
@@ -162,6 +173,10 @@ function seconds(path, name, w) {
 function leaves_repo(p) {
   return p ~ /^[\/~]/ || p == ".." || p ~ /^\.\.\// || p ~ /\/\.\.\// || p ~ /\/\.\.$/
 }
+function off_of(p, w) {
+  if (T[p "/off"] != "" && T[p "/off"] != "boolean") fail(w "off must be true or false")
+  return (V[p "/off"] == "true") ? "true" : "false"
+}
 function check_job(i,   p, w, u, label, j, m, path, mode, kind) {
   p = "/jobs/" i
   w = where_of(p)
@@ -193,7 +208,9 @@ function check_job(i,   p, w, u, label, j, m, path, mode, kind) {
     SIG[i] = V[p "/drain/signal"]
     DRAIN[i] = seconds(p "/drain/seconds", "drain.seconds", w)
   } else if (T[p "/drain"] != "") fail(w "drain is set but mode is restart")
-  if (T[p "/proof"] != "object") fail(w "proof is missing: give proof.file or proof.command, and proof.seconds")
+  KIND[i] = ""; PVAL[i] = ""; PSEC[i] = ""
+  if (T[p "/proof"] == "") { OFF[i] = off_of(p, w); MODE[i] = mode; return }
+  if (T[p "/proof"] != "object") fail(w "proof must be an object: give proof.file or proof.command, and proof.seconds")
   u = unknown(p "/proof", "\034file\034command\034seconds\034")
   if (u != "") fail(w "unknown field \"proof." u "\"")
   kind = ""
@@ -205,8 +222,7 @@ function check_job(i,   p, w, u, label, j, m, path, mode, kind) {
   if (kind == "") fail(w "proof needs file or command")
   if (T[p "/proof/" kind] != "string" || V[p "/proof/" kind] == "") fail(w "proof." kind " must be a non-empty string")
   PSEC[i] = seconds(p "/proof/seconds", "proof.seconds", w)
-  if (T[p "/off"] != "" && T[p "/off"] != "boolean") fail(w "off must be true or false")
-  OFF[i] = (V[p "/off"] == "true") ? "true" : "false"
+  OFF[i] = off_of(p, w)
   MODE[i] = mode; KIND[i] = kind; PVAL[i] = V[p "/proof/" kind]
 }
 { text = (NR > 1 ? text "\n" : "") $0 }
@@ -281,7 +297,7 @@ cmd_check() {
   read_jobs "$1" "${2:-}"
   [ -n "${JOBS}" ] || return 0
   while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
-    printf '%s\tmode=%s\tsignal=%s\tdrain_seconds=%s\tproof_%s=%s\tproof_seconds=%s\toff=%s\tpaths=%s\n' "${label}" "${mode}" "${signal}" "${drain}" "${kind}" "${value}" "${proof}" "${off}" "${paths//${RS_PATHS}/,}"
+    printf '%s\tmode=%s\tsignal=%s\tdrain_seconds=%s\tproof_%s=%s\tproof_seconds=%s\toff=%s\tpaths=%s\n' "${label}" "${mode}" "${signal}" "${drain}" "${kind:-none}" "${value}" "${proof}" "${off}" "${paths//${RS_PATHS}/,}"
   done <<< "${JOBS}"; :
 }
 
@@ -373,12 +389,15 @@ drain_job() {
       err="$(launchctl kickstart -k "gui/${uid}/${label}" 2>&1)" \
         || { echo "${label}: failed: launchctl kickstart -k: ${err//$'\n'/ }"; return 1; }
       rm -f "${record}"
-      : > "${marks}/${label}@${new}"
+      echo "restarted $(date +%s) ${opid}" > "${marks}/${label}@${new}"
       echo "${label}: drain: forced after ${age}s"
       return 0
     fi
     # The job exited and came back, or reports the newest commit: closed.
+    # A commit noted during the drain is now read by prove.
     rm -f "${record}"
+    [ -f "${marks}/${label}@${new}" ] && [ ! -s "${marks}/${label}@${new}" ] \
+      && echo "restarted ${started} ${opid}" > "${marks}/${label}@${new}"
   fi
   if [ -e "${marks}/${label}@${new}" ]; then
     echo "${label}: left: restarted for this commit already"
@@ -386,6 +405,7 @@ drain_job() {
     echo "${label}: failed: cannot write its marker in ${marks}, so it is not signalled"
     return 1
   elif [ -z "${pid}" ]; then
+    echo "restarted $(date +%s) " > "${marks}/${label}@${new}"
     err="$(launchctl kickstart "gui/${uid}/${label}" 2>&1)" \
       || { rm -f "${marks}/${label}@${new}"; echo "${label}: failed: launchctl kickstart: ${err//$'\n'/ }"; return 1; }
     echo "${label}: drain: started, it was not running"
@@ -405,7 +425,8 @@ drain_job() {
 # (a retry, a resumed deploy) leaves the job alone; a failed restart removes
 # its marker, so the next run tries again. A job that is not loaded or is
 # disabled is left alone: apply never loads or enables a job. A job in drain
-# mode goes to drain_job. With no job
+# mode goes to drain_job. The marker of a kickstart holds "restarted <epoch>
+# <pid before it>", which prove reads. With no job
 # file at OLD (the first deploy after the file appears) there is no earlier
 # commit: nothing is restarted and every marker for NEW is written.
 cmd_apply() {
@@ -455,7 +476,7 @@ cmd_apply() {
         drain_job "${label}" "${signal}" "${drain}" "${kind}" "${value}" "${repo}" "${new}" "${marks}" "${info}" || failed=1
         continue
       fi
-      if ! : > "${marks}/${label}@${new}" 2>/dev/null; then
+      if ! echo "restarted $(date +%s) $(pid_of "${info}")" > "${marks}/${label}@${new}" 2>/dev/null; then
         echo "${label}: failed: cannot write its marker in ${marks}, so it is not restarted"
         failed=1
       elif err="$(launchctl kickstart -k "gui/${uid}/${label}" 2>&1)"; then
@@ -470,6 +491,163 @@ cmd_apply() {
   return "${failed}"
 }
 
+# field NAME PRINT — the value of the first "NAME = value" line of
+# `launchctl print` output, or nothing.
+field() {
+  local line
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "${line}" in "$1 = "*) echo "${line#"$1 = "}"; return ;; esac
+  done <<< "$2"; :
+}
+
+# pid_of PRINT — the pid launchd reports for a job, or nothing.
+pid_of() {
+  local pid
+  pid="$(field pid "$1")"
+  case "${pid}" in ""|*[!0-9]*) ;; *) echo "${pid}" ;; esac
+}
+
+# read_proof KIND VALUE REPO — sets READ to what the proof check gives: the
+# first line of the file (relative to REPO, or absolute, or under ~/), or
+# the first line the command prints when run in REPO. Spaces are removed.
+read_proof() {
+  local path
+  READ=""
+  if [ "$1" = "file" ]; then
+    case "$2" in
+      \~/*) path="${HOME}/${2:2}" ;;
+      /*) path="$2" ;;
+      *) path="$3/$2" ;;
+    esac
+    if [ -f "${path}" ] && [ -r "${path}" ]; then IFS= read -r READ < "${path}" || :; fi
+  else
+    READ="$(cd "$3" && bash -c "$2" 2>/dev/null < /dev/null)"
+    READ="${READ%%$'\n'*}"
+  fi
+  READ="${READ//[[:space:]]/}"
+  READ="${READ:0:80}"
+}
+
+# json_text TEXT — TEXT as the inside of a JSON string.
+json_text() {
+  local s="${1//\\/\\\\}"
+  printf '%s' "${s//\"/\\\"}" | tr -d '\000-\037'
+}
+
+RESULTS=""
+# add_result LABEL RESULT PROOF READ LINE — keeps one job's result.
+add_result() {
+  RESULTS="${RESULTS}$1${US}$2${US}$3${US}$4${US}$5"$'\n'
+}
+
+# cmd_prove REPO NEW MARKS RESULT — the proof step. A job apply restarted
+# for NEW (its marker MARKS/<label>@NEW holds "restarted <epoch> <pid>") is
+# read until it shows NEW: its proof file or command gives the full NEW or
+# a prefix of at least 7 characters. A job with no proof check must be
+# running under a pid other than the one before the restart, and keep that
+# pid for PIERLESS_PROOF_SETTLE seconds. Each job waits up to its own
+# proof.seconds (PIERLESS_PROOF_WAIT with no proof check) from its restart;
+# all jobs share one wait, and it ends as soon as the last is read. A
+# drain-mode job with an open drain (its record MARKS/<label>@drain, and a
+# marker for NEW) is reported draining and not read; apply hands its proof
+# to a later run once the drain ends. A proven job's marker becomes "proven", so a later
+# run for NEW does not read it again; a job not proven is read again on a
+# later run. Prints one line per job and a summary, writes them as JSON to
+# RESULT, and exits 1 when a job is not proven. Nothing to prove: no output.
+cmd_prove() {
+  [ $# -eq 4 ] || { usage >&2; exit 64; }
+  local repo="$1" new="$2" marks="$3" result="$4" uid now pending="" rest word epoch oldpid deadline seen info pid
+  local label mode signal drain kind value proof off paths result_word read line
+  local wait="${PIERLESS_PROOF_WAIT:-30}" settle="${PIERLESS_PROOF_SETTLE:-5}" poll="${PIERLESS_PROOF_POLL:-1}"
+  local n=0 proven=0 running=0 draining=0 failed=0 json="" sep="" ok
+  check_commit "${repo}" "${new}"
+  read_jobs "${repo}" "${new}"
+  [ -n "${JOBS}" ] || return 0
+  uid="$(id -u)"
+  while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
+    if [ "${mode}" = "drain" ] && [ -f "${marks}/${label}@drain" ] && [ -f "${marks}/${label}@${new}" ]; then
+      add_result "${label}" draining "${kind:-none}" "" "draining"
+      continue
+    fi
+    [ -f "${marks}/${label}@${new}" ] || continue
+    read -r word epoch oldpid < "${marks}/${label}@${new}" || :
+    [ "${word}" = "restarted" ] || continue
+    case "${epoch}" in *[!0-9]*|"") epoch="$(date +%s)" ;; esac
+    deadline=$((epoch + ${proof:-${wait}}))
+    pending="${pending}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}"$'\n'
+  done <<< "${JOBS}"; :
+  while [ -n "${pending}" ]; do
+    rest="" now="$(date +%s)"
+    while IFS="${US}" read -r label kind value deadline oldpid seen; do
+      [ -n "${label}" ] || continue
+      if [ -n "${kind}" ]; then
+        read_proof "${kind}" "${value}" "${repo}"
+        if [ "${#READ}" -ge 7 ] && [ "${new#"${READ}"}" != "${new}" ]; then
+          add_result "${label}" proven "${kind}" "${READ}" "proven ${new}"
+          echo "proven" > "${marks}/${label}@${new}" 2>/dev/null
+          continue
+        elif [ "${now}" -ge "${deadline}" ]; then
+          add_result "${label}" "not proven" "${kind}" "${READ}" "not proven: ${READ:-nothing}, expected ${new}"
+          continue
+        fi
+      else
+        info="$(launchctl print "gui/${uid}/${label}" 2>/dev/null)"
+        pid="$(pid_of "${info}")"
+        if [ "$(field state "${info}")" = "running" ] && [ -n "${pid}" ] && [ "${pid}" != "${oldpid}" ]; then
+          if [ "${seen%%:*}" != "${pid}" ]; then
+            seen="${pid}:${now}"
+          elif [ $((now - ${seen#*:})) -ge "${settle}" ]; then
+            add_result "${label}" running none "pid ${pid}" "running (no commit proof)"
+            echo "proven" > "${marks}/${label}@${new}" 2>/dev/null
+            continue
+          fi
+        else
+          seen=""
+          if [ "${now}" -ge "${deadline}" ]; then
+            if [ -n "${pid}" ] && [ "${pid}" = "${oldpid}" ]; then
+              read="pid ${pid}, the same as before the restart"
+            elif [ -n "${pid}" ]; then
+              read="pid ${pid}, not running"
+            else
+              read="not running"
+            fi
+            add_result "${label}" "not proven" none "${read}" "not proven: ${read}, expected a new process"
+            continue
+          fi
+        fi
+      fi
+      rest="${rest}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${seen}"$'\n'
+    done <<< "${pending}"; :
+    pending="${rest}"
+    [ -z "${pending}" ] || sleep "${poll}"
+  done
+  [ -n "${RESULTS}" ] || return 0
+  # One line per job, in the order of the job file.
+  while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
+    while IFS="${US}" read -r line result_word kind read value; do
+      [ "${line}" = "${label}" ] || continue
+      echo "${label}: ${value}"
+      n=$((n + 1))
+      case "${result_word}" in
+        proven) proven=$((proven + 1)) ;;
+        running) running=$((running + 1)); result_word="running (no commit proof)" ;;
+        draining) draining=$((draining + 1)) ;;
+        *) failed=$((failed + 1)) ;;
+      esac
+      json="${json}${sep}"$'\n'"    {\"label\": \"${label}\", \"result\": \"${result_word}\", \"proof\": \"${kind}\", \"read\": \"$(json_text "${read}")\"}"
+      sep=","
+    done <<< "${RESULTS}"; :
+  done <<< "${JOBS}"; :
+  echo "${n} job(s): ${proven} proven, ${running} running (no commit proof), ${draining} draining, ${failed} not proven"
+  ok=true
+  [ "${failed}" -eq 0 ] || ok=false
+  json="$(printf '{\n  "commit": "%s",\n  "time": "%s",\n  "ok": %s,\n  "jobs": [%s\n  ]\n}' "${new}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${ok}" "${json}")"
+  { mkdir -p "$(dirname "${result}")" && echo "${json}" > "${result}.tmp" && mv -f "${result}.tmp" "${result}"; } 2>/dev/null \
+    || echo "cannot write the result file ${result}"
+  [ "${failed}" -eq 0 ]
+}
+
 [ $# -ge 1 ] || { usage >&2; exit 64; }
 VERB="$1"
 shift
@@ -477,6 +655,7 @@ case "${VERB}" in
   check) cmd_check "$@" ;;
   plan) cmd_plan "$@" ;;
   apply) cmd_apply "$@" ;;
+  prove) cmd_prove "$@" ;;
   --help|-h|help) usage ;;
   *) usage >&2; exit 64 ;;
 esac
