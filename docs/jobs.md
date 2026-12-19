@@ -4,7 +4,7 @@ A merged fix is on disk, but a launchd job that is still running keeps the old c
 
 The file is `.pierless/jobs.json` in your repository. Pierless reads it from the checkout it just pulled. [jobs.schema.json](jobs.schema.json) is its schema; point an editor at it with a `$schema` field.
 
-Pierless checks the file on every deploy, and after the pull and its hooks it restarts the jobs in `restart` mode whose code changed. `pierless plan` shows what a deploy would do to each job. `drain` and `proof` below are not built yet: a due `drain` job is left alone, and no deploy waits for a proof.
+Pierless checks the file on every deploy, and after the pull and its hooks it restarts the jobs in `restart` mode whose code changed and sends the jobs in `drain` mode their signal. `pierless plan` shows what a deploy would do to each job. No deploy waits for a proof yet: a drain reads the proof file only to see that the job came up on the new code.
 
 ## Fields
 
@@ -63,7 +63,7 @@ To read the file in your checkout yourself, run `bin/jobs.sh check <checkout>`. 
 
 ## Restarts
 
-After a pull and its hooks, Pierless lists the files that changed between the commit the checkout was on and the commit it is on now. A job is due when a changed file is under one of its paths, or when its own definition file, `<label>.plist` in the folder `PIERLESS_SERVICES_DIR` names, changed. A due job in `restart` mode is ended and started again with `launchctl kickstart -k`. A job whose definition file changed was already restarted by the reload of that file, so it is not restarted a second time.
+After a pull and its hooks, Pierless lists the files that changed between the commit the checkout was on and the commit it is on now. A job is due when a changed file is under one of its paths, or when its own definition file, `<label>.plist` in the folder `PIERLESS_SERVICES_DIR` names, changed. A due job in `restart` mode is ended and started again with `launchctl kickstart -k`. A due job in `drain` mode gets its signal instead (see [Drain](#drain)). A job whose definition file changed was already restarted by the reload of that file, so it is not restarted a second time.
 
 Each job is restarted at most once for each commit. Before a restart, Pierless writes a marker for the job and the commit in the `restarted` folder of its state folder (`~/.pierless` by default), outside every checkout. A deploy that runs again for the same commit, such as a retry or a resumed deploy, finds the marker and leaves the job alone. A restart that fails removes its marker, so the next run tries again. Markers older than 30 days are removed.
 
@@ -75,13 +75,84 @@ Each deploy logs one line for each job:
 
 ```text
 apply: com.example.web: restarted
-apply: com.example.queue: left: drain mode is not built yet
+apply: com.example.queue: drain: signalled (SIGUSR2)
 apply: com.example.report: left: off in the file
 apply: com.example.cache: left: switched off (not loaded)
 apply: com.example.api: failed: launchctl kickstart -k: <the error>
 ```
 
 A failed restart fails the deploy step with exit 2, like a failed hook.
+
+## Drain
+
+Some jobs must not be ended in the middle of their work: a worker that holds a half-written branch, or a queue consumer in a long task. Give such a job `mode: drain`. A due drain job is not ended. Pierless sends it the signal in `drain.signal` with `launchctl kill`, and the job finishes its current work and exits. launchd then starts it again on the new code, so give the job `KeepAlive` in its plist.
+
+Pierless records each drain in the `restarted` folder of its state folder, next to the restart markers and outside every checkout: the job, the commit, the time it started, and the process it signalled. The record goes when the job reports the new commit: a new process runs under the label, or the proof file shows the newest commit.
+
+While a drain is open, a later deploy sends no second signal and does not end the job. It records that the job will come up on the newer commit and moves on. So merges that arrive faster than the job drains never end the drain by force.
+
+`drain.seconds` is the safety net. When a deploy finds a drain older than that, it ends the job with `launchctl kickstart -k` and removes the record. Pierless checks only when it deploys, so the job is ended by the first deploy after that time.
+
+A drain job that is not running is started with `launchctl kickstart`, without a signal.
+
+Each deploy logs one line for a due drain job:
+
+```text
+apply: com.example.queue: drain: signalled (SIGUSR2)
+apply: com.example.queue: drain: still open since 2026-01-05 14:02 UTC, it comes up on <commit>
+apply: com.example.queue: drain: forced after 612s
+apply: com.example.queue: drain: started, it was not running
+```
+
+A job that does not handle the signal gets the signal's default action:
+
+- `TERM`, `USR1`, `USR2` and most other signals end the job at once. The drain is then a plain restart, and the work in hand is lost. The next deploy sees a new process and closes the record.
+- A job that ignores the signal, or that blocks it, keeps running on the old code. The first deploy after `drain.seconds` ends it by force and logs `drain: forced after <time>`.
+
+## A job that handles the signal
+
+Catch the signal, stop taking new work, finish the task in hand, and exit 0. Two made-up workers that take one task at a time and use `drain.signal` `USR2`, in shell and in Node. A test runs both.
+
+```sh
+#!/bin/sh
+# A made-up worker that takes one task at a time. On SIGUSR2 it finishes
+# the task in hand, then exits 0; launchd starts it again on the new code.
+draining=no
+trap 'draining=yes' USR2
+
+work_one_task() {
+  sleep 1 # stands in for real work: one task from the queue
+}
+
+echo "worker $$ up"
+while [ "$draining" = no ]; do
+  work_one_task
+done
+echo "worker $$ finished the task in hand, exiting"
+exit 0
+```
+
+The shell runs the trap only after the command in front of it ends, so a task is never cut off.
+
+```js
+// A made-up worker that takes one task at a time. On SIGUSR2 it finishes
+// the task in hand, then exits 0; launchd starts it again on the new code.
+let draining = false;
+process.on("SIGUSR2", () => {
+  draining = true;
+});
+
+// Stands in for real work: one task from the queue.
+const workOneTask = () => new Promise((done) => setTimeout(done, 1000));
+
+async function main() {
+  console.log(`worker ${process.pid} up`);
+  while (!draining) await workOneTask();
+  console.log(`worker ${process.pid} finished the task in hand, exiting`);
+}
+
+main();
+```
 
 ## Plan
 
