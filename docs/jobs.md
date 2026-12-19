@@ -261,7 +261,7 @@ Run: $PIERLESS_RUN_URL" ;;
 esac
 ```
 
-Name it in the deploy job: `on_failure: /Users/you/myapp/bin/on-undo.sh`. The examples `on-failure-*.sh` send the same line to Slack, ntfy or mail.
+Name it in the deploy job as `on_failure`, by its absolute path on the Mac. The examples `on-failure-*.sh` send the same line to Slack, ntfy or mail.
 
 ## Plan
 
