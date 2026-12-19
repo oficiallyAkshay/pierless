@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # bin/pierless — CLI dispatcher for install / status / deploy / dry-run /
-# uninstall.
+# plan / uninstall.
 #
 # `deploy` hands the environment to bin/deploy.sh untouched: deploy.sh
 # reads every PIERLESS_* variable itself, so there is one place that
@@ -10,6 +10,10 @@
 # the environment, bin/deploy.sh (owned by a sibling script in this repo)
 # with PIERLESS_DRY_RUN=1 in its environment so it can honor the same
 # no-op contract — deploy.sh itself decides what that env var means.
+#
+# `plan OLD NEW` hands PIERLESS_REPO (default: the current folder) to
+# bin/jobs.sh plan, which prints what a deploy between the two commits
+# would do to each job in the repository's job file.
 
 set -euo pipefail
 
@@ -24,6 +28,7 @@ verbs:
   status     print runner and deploy status (see bin/status.sh --help)
   deploy     fast-forward the checkout and run its hooks (see bin/deploy.sh; reads PIERLESS_* from the environment)
   dry-run    install --dry-run, plus a deploy.sh --dry-run when PIERLESS_REPO is set
+  plan       plan OLD NEW: what a deploy from OLD to NEW would do to each job in .pierless/jobs.json (see docs/jobs.md)
   uninstall  stop and deregister the runner (see bin/uninstall-runner.sh --help)
 USAGE
 }
@@ -45,6 +50,9 @@ case "${VERB}" in
     ;;
   deploy)
     exec "${SCRIPT_DIR}/deploy.sh" "$@"
+    ;;
+  plan)
+    exec "${SCRIPT_DIR}/jobs.sh" plan "${PIERLESS_REPO:-.}" "$@"
     ;;
   dry-run)
     "${SCRIPT_DIR}/install-runner.sh" --dry-run "$@"

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/oficiallyAkshay/pierless/main/docs/jobs.schema.json",
+  "title": "Pierless job file (.pierless/jobs.json)",
+  "description": "The launchd jobs of a repository, the code each one loads, and how Pierless restarts it and reads the commit it runs. Guide: docs/jobs.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["jobs"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "jobs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/job" }
+    }
+  },
+  "$defs": {
+    "seconds": { "type": "integer", "minimum": 1 },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "paths", "mode", "proof"],
+      "properties": {
+        "label": {
+          "description": "The launchd label of the job. Each label appears once in the file.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        },
+        "paths": {
+          "description": "Folders, files or globs the job loads, relative to the repository root. A change under any of them restarts the job.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?![/~])(?!\\.\\.(/|$))(?!.*/\\.\\.(/|$))"
+          }
+        },
+        "mode": {
+          "description": "restart ends the job and starts it now; drain sends drain.signal and lets the job finish.",
+          "enum": ["restart", "drain"]
+        },
+        "drain": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["signal", "seconds"],
+          "properties": {
+            "signal": { "type": "string", "pattern": "^(SIG)?[A-Z][A-Z0-9]*$" },
+            "seconds": { "$ref": "#/$defs/seconds" }
+          }
+        },
+        "proof": {
+          "description": "How Pierless reads the commit the job runs: a file the job writes, or a command that prints it, and the longest wait.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["seconds"],
+          "properties": {
+            "file": { "type": "string", "minLength": 1 },
+            "command": { "type": "string", "minLength": 1 },
+            "seconds": { "$ref": "#/$defs/seconds" }
+          },
+          "oneOf": [
+            { "required": ["file"] },
+            { "required": ["command"] }
+          ]
+        },
+        "off": {
+          "description": "true: Pierless never restarts this job.",
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": { "mode": { "const": "drain" } }
+      },
+      "then": { "required": ["drain"] },
+      "else": { "not": { "required": ["drain"] } }
+    }
+  }
+}

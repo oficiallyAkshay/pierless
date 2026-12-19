@@ -42,7 +42,9 @@ flowchart TD
   E -- yes --> E1[Park under a named stash]
   E -- no --> G
   E1 --> G[Fast-forward pull]
-  G --> H[Install deps where a manifest changed]
+  G --> V{Job file<br/>.pierless/jobs.json valid?}
+  V -- no --> V1[Stop before any hook. Red with the reason]
+  V -- "yes, or no file" --> H[Install deps where a manifest changed]
   H --> I[Load new or changed daemons<br/>unload the ones renamed to disabled]
   I --> J[Kick the daemon launchd would coalesce]
   J --> K[Prune worktrees whose PR merged]
