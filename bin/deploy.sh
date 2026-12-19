@@ -66,7 +66,9 @@
 # 600s; 4 refused — diverged, a fast-forward that should have worked
 # didn't (parked edits, if any, are popped straight back first), or the
 # stash push itself failed; 5 fetch failed; 64 bad configuration (also
-# when origin has no PIERLESS_BRANCH).
+# when origin has no PIERLESS_BRANCH, and when the pulled checkout's job
+# file, .pierless/jobs.json, is refused: no hook, reload or kickstart runs,
+# and the next run tries again; see docs/jobs.md).
 #
 # Safety: never force-pushes or resets. The working tree is left alone
 # until we already know a fast-forward is about to happen — up to date,
@@ -89,8 +91,9 @@
 
 set -uo pipefail
 
+PIERLESS_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/defaults.sh
-. "$(dirname "${BASH_SOURCE[0]}")/defaults.sh"
+. "${PIERLESS_BIN}/defaults.sh"
 
 ts() { date '+%Y-%m-%dT%H:%M:%S%z'; }
 
@@ -357,6 +360,24 @@ run_kick() {
       HOOK_FAILED=1
     fi
   done
+}
+
+# check_jobs — reads the pulled checkout's job file before any hook or
+# restart (bin/jobs.sh). A missing file passes silently. A refused one
+# sets JOBS_REFUSED to its reason and returns non-zero.
+JOBS_REFUSED=""
+check_jobs() {
+  JOBS_REFUSED="$(bash "${PIERLESS_BIN}/jobs.sh" check "${REPO}" 2>&1 >/dev/null)" && return 0
+  JOBS_REFUSED="${JOBS_REFUSED:-pierless: bin/jobs.sh failed with no reason}"
+  return 1
+}
+
+# refuse_jobs DEPLOYED COMMITS [FROM TO] — ends a run whose job file was
+# refused. The reason is the last log line, so the action's alert quotes it.
+refuse_jobs() {
+  log "EXIT 64: ${JOBS_REFUSED} — no hook, reload or kickstart ran; fix the file and merge again"
+  write_output "$@"
+  exit 64
 }
 
 prune_worktrees() {
@@ -728,6 +749,7 @@ fi
 if [ "${VERDICT}" = "resume" ]; then
   log "up to date, nothing new to pull — hooks never finished last time"
   log "hooks: resuming from ${RESUME_PRE}"
+  check_jobs || refuse_jobs false 0
   CHANGED=$(git diff --name-only "${RESUME_PRE}" HEAD 2>>"${LOG}")
   run_install_hooks "${RESUME_PRE}" "${CHANGED}"
   run_service_hooks "${RESUME_PRE}"
@@ -792,12 +814,14 @@ if git merge --ff-only "origin/${BRANCH}" >> "${LOG}" 2>&1; then
     write_marker "${PRE_MERGE_SHA}"
   fi
 
-  CHANGED=$(git diff --name-only "${HOOK_RANGE_PRE}" HEAD 2>>"${LOG}")
-  run_install_hooks "${HOOK_RANGE_PRE}" "${CHANGED}"
-  run_service_hooks "${HOOK_RANGE_PRE}"
-  run_kick
-  prune_worktrees
-  [ "${HOOK_FAILED}" -eq 0 ] && write_marker "${NEW_HEAD}"
+  if check_jobs; then
+    CHANGED=$(git diff --name-only "${HOOK_RANGE_PRE}" HEAD 2>>"${LOG}")
+    run_install_hooks "${HOOK_RANGE_PRE}" "${CHANGED}"
+    run_service_hooks "${HOOK_RANGE_PRE}"
+    run_kick
+    prune_worktrees
+    [ "${HOOK_FAILED}" -eq 0 ] && write_marker "${NEW_HEAD}"
+  fi
 
   if [ "${PARKED_COUNT}" -gt 0 ]; then
     names_joined="$(printf '%s' "${PARKED_FILES}" | tr '\n' ',' | sed 's/,$//' | sed 's/,/, /g')"
@@ -813,6 +837,7 @@ if git merge --ff-only "origin/${BRANCH}" >> "${LOG}" 2>&1; then
     fi
   fi
 
+  [ -n "${JOBS_REFUSED}" ] && refuse_jobs true "${BEHIND}" "${PRE_MERGE_SHA}" "${NEW_HEAD}"
   if [ "${HOOK_FAILED}" -eq 1 ]; then
     log "EXIT 2: a hook failed — see FAILED lines above (every remaining hook and the prune still ran)"
     write_output true "${BEHIND}" "${PRE_MERGE_SHA}" "${NEW_HEAD}"
