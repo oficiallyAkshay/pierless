@@ -75,7 +75,14 @@
 # commit, and the proof step waits for each to run the new commit; a failed
 # restart or a job not proven exits 2 like a failed hook.
 #
-# Safety: never force-pushes or resets. The working tree is left alone
+# Undo: with "undo": true in the job file, a job not proven puts the
+# checkout back on its last good commit (PIERLESS_STATE_DIR/last-good-sha,
+# the commit of the last deploy that finished clean), runs the hooks and
+# restarts for it, and holds it there (PIERLESS_STATE_DIR/held) until
+# origin/BRANCH moves past the failed commit. Only backwards, only on a clean
+# checkout still on the failed commit; see docs/jobs.md, "Undo".
+#
+# Safety: never force-pushes, and resets only for the undo above. The working tree is left alone
 # until we already know a fast-forward is about to happen — up to date,
 # diverged, and a failed fetch never touch it. Only then, if the tree is
 # dirty, is it stashed (never re-applied by this script — recover it
@@ -166,6 +173,8 @@ PIERLESS_PRUNE_WORKTREES="${PIERLESS_PRUNE_WORKTREES:-true}"
 BRANCH="${PIERLESS_BRANCH:-main}"
 
 HOOK_MARKER_FILE="${PIERLESS_STATE_DIR}/last-hooked-sha"
+GOOD_FILE="${PIERLESS_STATE_DIR}/last-good-sha"
+HELD_FILE="${PIERLESS_STATE_DIR}/held"
 LAST_HOOKED_SHA=""
 if [ -f "${HOOK_MARKER_FILE}" ]; then
   LAST_HOOKED_SHA="$(tr -d '[:space:]' < "${HOOK_MARKER_FILE}" 2>/dev/null || true)"
@@ -189,19 +198,28 @@ write_output() {
 
 HOOK_FAILED=0
 
-# write_marker SHA — records the SHA whose hooks + prune just finished,
-# via a temp-file-then-rename so a crash mid-write never leaves a
-# half-written marker that would be read back as a valid (wrong) SHA.
+# write_marker SHA [FILE] — records the SHA whose hooks + prune just
+# finished (or SHA in FILE), via a temp-file-then-rename so a crash
+# mid-write never leaves a half-written marker that would be read back as a
+# valid (wrong) SHA.
 write_marker() {
-  local sha="$1"
+  local sha="$1" file="${2:-${HOOK_MARKER_FILE}}"
   if dry; then log "plan: record hook marker ${sha}"; return; fi
   mkdir -p "${PIERLESS_STATE_DIR}" 2>/dev/null || true
-  if printf '%s\n' "${sha}" > "${HOOK_MARKER_FILE}.tmp" 2>/dev/null \
-     && mv -f "${HOOK_MARKER_FILE}.tmp" "${HOOK_MARKER_FILE}" 2>/dev/null; then
-    debug "hook marker: recorded ${sha}"
+  if printf '%s\n' "${sha}" > "${file}.tmp" 2>/dev/null \
+     && mv -f "${file}.tmp" "${file}" 2>/dev/null; then
+    debug "marker: recorded ${sha} in ${file}"
   else
-    log "hook marker: failed to write ${HOOK_MARKER_FILE}"
+    log "marker: failed to write ${file}"
   fi
+}
+
+# deployed_clean SHA — a deploy of SHA finished with every hook passed and
+# every restarted job proven: SHA is the hook marker and the last good
+# commit, the one an undo goes back to.
+deployed_clean() {
+  write_marker "$1"
+  write_marker "$1" "${GOOD_FILE}"
 }
 
 run_install_hooks() {
@@ -377,27 +395,112 @@ check_jobs() {
   return 1
 }
 
-# apply_jobs PRE HEAD — the apply step (bin/jobs.sh apply): restarts each
-# job of the job file whose code changed between PRE and HEAD, once for
-# HEAD. Its markers sit in PIERLESS_STATE_DIR/restarted, outside the
-# checkout. One log line per job; a failed restart fails the deploy like a
-# failed hook, and its line names the job and the launchctl error. Then the
-# proof step (bin/jobs.sh prove) waits for each restarted job to run HEAD,
-# logs one "proof:" line per job and a summary, and writes the same to
-# PIERLESS_STATE_DIR/proof.json; a job not proven fails the deploy too.
+# apply_jobs PRE HEAD [MARKS RESULT PREFIX] — the apply step (bin/jobs.sh
+# apply): restarts each job of the job file whose code changed between PRE
+# and HEAD, once for HEAD. Its markers sit in MARKS (default
+# PIERLESS_STATE_DIR/restarted), outside the checkout. One log line per job;
+# a failed restart fails the deploy like a failed hook, and its line names
+# the job and the launchctl error. Then the proof step (bin/jobs.sh prove)
+# waits for each restarted job to run HEAD, logs one "proof:" line per job
+# and a summary, and writes the same to RESULT (default
+# PIERLESS_STATE_DIR/proof.json); a job not proven fails the deploy too, and
+# NOT_PROVEN lists its label. PREFIX goes in front of each log line.
+NOT_PROVEN=""
 apply_jobs() {
-  local out rc=0 line
-  out="$(bash "${PIERLESS_BIN}/jobs.sh" apply "${REPO}" "$1" "$2" "${PIERLESS_STATE_DIR}/restarted" 2>&1)" || rc=$?
+  local out rc=0 line marks="${3:-${PIERLESS_STATE_DIR}/restarted}" result="${4:-${PIERLESS_STATE_DIR}/proof.json}" prefix="${5:-}"
+  NOT_PROVEN=""
+  out="$(bash "${PIERLESS_BIN}/jobs.sh" apply "${REPO}" "$1" "$2" "${marks}" 2>&1)" || rc=$?
   while IFS= read -r line; do
-    [ -n "${line}" ] && log "apply: ${line}"
+    [ -n "${line}" ] && log "${prefix}apply: ${line}"
   done <<< "${out}"; :
   [ "${rc}" -eq 0 ] || HOOK_FAILED=1
   rc=0
-  out="$(bash "${PIERLESS_BIN}/jobs.sh" prove "${REPO}" "$2" "${PIERLESS_STATE_DIR}/restarted" "${PIERLESS_STATE_DIR}/proof.json" 2>&1)" || rc=$?
+  out="$(bash "${PIERLESS_BIN}/jobs.sh" prove "${REPO}" "$2" "${marks}" "${result}" 2>&1)" || rc=$?
   while IFS= read -r line; do
-    [ -n "${line}" ] && log "proof: ${line}"
+    [ -n "${line}" ] && log "${prefix}proof: ${line}"
+    case "${line}" in *": not proven: "*) NOT_PROVEN="${NOT_PROVEN:+${NOT_PROVEN} }${line%%: not proven: *}" ;; esac
   done <<< "${out}"; :
   [ "${rc}" -eq 0 ] || HOOK_FAILED=1
+}
+
+# revert_line GOOD BAD — the git revert command that undoes, in the
+# repository, every commit after GOOD up to BAD: one range, or, when the
+# range holds a merge, one revert per commit of BAD's first-parent line
+# (a merge with -m 1), newest first.
+revert_line() {
+  local c cmd=""
+  if [ -z "$(git rev-list --merges "$1..$2" 2>/dev/null)" ]; then
+    printf 'git revert --no-edit %s..%s' "$1" "$2"
+    return
+  fi
+  for c in $(git rev-list --first-parent "$1..$2"); do
+    if [ -n "$(git rev-list --no-walk --merges "${c}")" ]; then
+      cmd="${cmd:+${cmd} && }git revert --no-edit -m 1 ${c}"
+    else
+      cmd="${cmd:+${cmd} && }git revert --no-edit ${c}"
+    fi
+  done
+  printf '%s' "${cmd}"
+}
+
+# undo BAD — runs after a proof step that left NOT_PROVEN set, when the job
+# file at BAD has "undo": true. Puts the checkout back on the last good
+# commit, runs the hooks and the apply and proof steps from BAD to it (their
+# markers in PIERLESS_STATE_DIR/undo-restarted, the result in
+# undo-proof.json), and holds it there. It refuses, and changes nothing,
+# with no last good commit, a last good commit that is not an older commit
+# of BAD, a checkout that is no longer on BAD of origin/BRANCH, or edits in
+# the checkout. Logs one UNDO block and sets UNDO_EXIT, the run's last line.
+UNDO_EXIT=""
+undo() {
+  local bad="$1" good="" why="" failed="${NOT_PROVEN}" revert="" changed undo_failed
+  bash "${PIERLESS_BIN}/jobs.sh" undo "${REPO}" "${bad}" 2>/dev/null || return 0
+  [ -f "${GOOD_FILE}" ] && good="$(tr -d '[:space:]' < "${GOOD_FILE}" 2>/dev/null)"
+  if [ -z "${good}" ]; then
+    why="no last good commit is recorded for this checkout (its first deploy)"
+  elif [ "${good}" = "${bad}" ] || ! git merge-base --is-ancestor "${good}" "${bad}" 2>/dev/null; then
+    why="the last good commit ${good} is not an older commit of ${bad}"
+  else
+    revert="$(revert_line "${good}" "${bad}")"
+    if [ "$(git symbolic-ref --short -q HEAD)" != "${BRANCH}" ] || [ "$(git rev-parse HEAD)" != "${bad}" ] \
+       || ! git merge-base --is-ancestor HEAD "origin/${BRANCH}" 2>/dev/null; then
+      why="the checkout has diverged: it is no longer on ${bad} of origin/${BRANCH}"
+    elif [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+      why="the checkout has uncommitted edits that Pierless did not stash"
+    fi
+  fi
+  log "UNDO: ${bad} failed its proof; not proven: ${failed}"
+  if [ -n "${why}" ]; then
+    log "UNDO: refused, ${why}; the checkout stays on ${bad}"
+    [ -n "${revert}" ] && log "UNDO: revert it in the repository: ${revert}"
+    UNDO_EXIT="EXIT 2: jobs not proven on ${bad} (${failed}), and no undo: ${why}"
+    return 0
+  fi
+  if ! git reset --hard --quiet "${good}" >> "${LOG}" 2>&1; then
+    log "UNDO: refused, git reset to ${good} failed; the checkout stays on ${bad}"
+    UNDO_EXIT="EXIT 2: jobs not proven on ${bad} (${failed}), and the reset to ${good} failed"
+    return 0
+  fi
+  printf '%s %s\n' "${bad}" "${good}" > "${HELD_FILE}"
+  log "UNDO: the checkout is back on ${good}, the last good commit, and held there: a later deploy of ${bad} does nothing"
+  HOOK_FAILED=0
+  changed=$(git diff --name-only "${bad}" "${good}" 2>>"${LOG}")
+  run_install_hooks "${bad}" "${changed}"
+  run_service_hooks "${bad}" "${good}"
+  run_kick
+  rm -rf "${PIERLESS_STATE_DIR}/undo-restarted"
+  apply_jobs "${bad}" "${good}" "${PIERLESS_STATE_DIR}/undo-restarted" "${PIERLESS_STATE_DIR}/undo-proof.json" "undo "
+  undo_failed="${HOOK_FAILED}"
+  HOOK_FAILED=1
+  if [ "${undo_failed}" -eq 0 ]; then
+    write_marker "${good}"
+    log "UNDO: the hooks and restarts on ${good} passed, and its jobs are proven"
+    UNDO_EXIT="EXIT 2: ${bad} undone, not proven: ${failed}; the checkout is on ${good}; revert it: ${revert}"
+  else
+    log "UNDO: FAILED, the undo is not proven either: ${NOT_PROVEN:-a hook or restart failed} on ${good}; nothing more is changed"
+    UNDO_EXIT="EXIT 2: ${bad} not proven (${failed}), and the undo to ${good} not proven either (${NOT_PROVEN:-a hook or restart failed}); revert it: ${revert}"
+  fi
+  log "UNDO: revert it in the repository: ${revert}"
 }
 
 # refuse_jobs DEPLOYED COMMITS [FROM TO] — ends a run whose job file was
