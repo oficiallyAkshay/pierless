@@ -291,6 +291,181 @@ run_jobs plan "$plan_repo" "$plan_new" HEAD
 assert_exit 64 "$JOBS_EXIT" "plan: a wrong file at the new commit exits 64"
 assert_contains "$JOBS_ERR" "job 1 (a): paths must be" "plan: gives the reason"
 
+# --- apply: restart only the jobs whose code changed, once per commit -------
+# The fake launchctl records every call. com.example.gone is not loaded,
+# com.example.disabled is disabled, and a kickstart of com.example.broken
+# fails; every other call succeeds. No test calls the real launchctl.
+stub_bin launchctl '
+echo "launchctl $*" >> "$LAUNCHCTL_CALLS_LOG"
+case "$*" in
+  print-disabled*) printf "\t\"com.example.disabled\" => disabled\n\t\"com.example.web\" => enabled\n" ;;
+  "print gui/"*/com.example.gone) echo "Could not find service" >&2; exit 113 ;;
+  "kickstart -k gui/"*/com.example.broken) echo "Could not kickstart service: 5: Input/output error" >&2; exit 5 ;;
+esac
+exit 0'
+
+# job JSON pieces: job LABEL PATH [EXTRA] — one restart-mode job.
+job() {
+  printf '{"label": "%s", "paths": ["%s"], "mode": "restart", "proof": {"file": "run/x.commit", "seconds": 30}%s}' "$1" "$2" "${3:-}"
+}
+
+# dev_change FILE... — appends a line to each FILE in DEV, then commits and
+# pushes them in one commit.
+dev_change() {
+  (
+    cd "$DEV" || exit 1
+    git pull -q origin main
+    for f in "$@"; do
+      mkdir -p "$(dirname "$f")"
+      echo "change $RANDOM" >> "$f"
+    done
+    git add "$@"
+    git commit -q -m "change $*"
+    git push -q origin main
+  )
+}
+
+# kicks LABEL — the number of kickstart -k calls for LABEL.
+kicks() {
+  grep -c "^launchctl kickstart -k gui/[0-9]*/$1\$" "$LAUNCHCTL_CALLS_LOG"
+}
+
+# apply_fixture JOBS... — a fresh fixture whose first deploy pulls a job
+# file holding JOBS (and a file under each job's folder), with its state
+# in APPLY_STATE. That first deploy is checked: it restarts nothing and
+# writes a marker for each job.
+apply_fixture() {
+  local list="" j
+  for j in "$@"; do list="${list:+$list, }$j"; done
+  new_fixture
+  APPLY_STATE="$(new_tmpdir)/state"
+  (
+    cd "$DEV" || exit 1
+    mkdir -p .pierless web api cron
+    printf '{"jobs": [%s]}\n' "$list" > .pierless/jobs.json
+    for f in web/app.sh api/app.sh cron/app.sh; do echo one > "$f"; done
+    git add -A
+    git commit -q -m "job file"
+    git push -q origin main
+  )
+  : > "$LAUNCHCTL_CALLS_LOG"
+  run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+}
+
+three_jobs() {
+  apply_fixture "$(job com.example.web web)" "$(job com.example.api api)" "$(job com.example.cron cron)"
+}
+
+# The first deploy after the job file appears restarts nothing.
+three_jobs
+head_sha="$(git -C "$HOST" rev-parse HEAD)"
+assert_exit 0 "$DEPLOY_EXIT" "apply, first deploy: exits 0"
+assert_contains "$DEPLOY_LOG" "apply: first deploy with .pierless/jobs.json: no earlier commit, so no job is restarted" "apply, first deploy: says it restarts nothing"
+assert_contains "$DEPLOY_LOG" "apply: com.example.api: left: first deploy with the job file" "apply, first deploy: one line per job"
+assert_eq "0" "$(grep -c kickstart "$LAUNCHCTL_CALLS_LOG")" "apply, first deploy: no kickstart"
+assert_eq "com.example.api@$head_sha com.example.cron@$head_sha com.example.web@$head_sha" "$(ls "$APPLY_STATE/restarted" | sort | tr '\n' ' ' | sed 's/ $//')" "apply, first deploy: a marker for each job and the new commit"
+assert_empty "$(git -C "$HOST" status --porcelain --ignored)" "apply, first deploy: nothing is written in the checkout"
+
+# A commit that changes one job's path restarts that job only.
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_exit 0 "$DEPLOY_EXIT" "apply, one job changed: exits 0"
+assert_eq "1" "$(grep -c "kickstart -k" "$LAUNCHCTL_CALLS_LOG")" "apply, one job changed: exactly one kickstart -k"
+assert_eq "1" "$(kicks com.example.web)" "apply, one job changed: the kickstart is for the changed job"
+assert_contains "$DEPLOY_LOG" "apply: com.example.web: restarted" "apply, one job changed: the job is reported restarted"
+assert_contains "$DEPLOY_LOG" "apply: com.example.api: left: no change under its paths" "apply, one job changed: an unchanged job is reported left"
+assert_contains "$DEPLOY_LOG" "apply: com.example.cron: left: no change under its paths" "apply, one job changed: one line for each job"
+assert_true "$([ -e "$APPLY_STATE/restarted/com.example.web@$(git -C "$HOST" rev-parse HEAD)" ]; echo $?)" "apply, one job changed: its marker names the new commit"
+
+# The same deploy run twice for one commit restarts the job one time. The
+# first run fails an install hook, so the second resumes the same range.
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change api/app.sh package.json
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL="package.json=false"
+assert_exit 2 "$DEPLOY_EXIT" "apply, run twice: the first run fails its install hook"
+assert_contains "$DEPLOY_LOG" "apply: com.example.api: restarted" "apply, run twice: the first run restarts the job"
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_exit 0 "$DEPLOY_EXIT" "apply, run twice: the second run passes"
+assert_contains "$DEPLOY_LOG" "hooks: resuming from" "apply, run twice: the second run resumes the same commit"
+assert_contains "$DEPLOY_LOG" "apply: com.example.api: left: restarted for this commit already" "apply, run twice: the second run finds the marker"
+assert_eq "1" "$(kicks com.example.api)" "apply, run twice: one restart in total"
+
+# Old markers are pruned; recent ones stay.
+touch -t 200001010000 "$APPLY_STATE/restarted/com.example.old@0000"
+: > "$APPLY_STATE/restarted/com.example.recent@0000"
+dev_change cron/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_eq "1" "$([ -e "$APPLY_STATE/restarted/com.example.old@0000" ] && echo 0 || echo 1)" "apply, prune: a marker older than the kept window is removed"
+assert_true "$([ -e "$APPLY_STATE/restarted/com.example.recent@0000" ]; echo $?)" "apply, prune: a recent marker stays"
+
+# Switched-off jobs and jobs marked off get no launchctl call that acts on them.
+apply_fixture "$(job com.example.web web ', "off": true')" "$(job com.example.api api)" \
+  "$(job com.example.gone cron)" "$(job com.example.disabled cron)"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh api/app.sh cron/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none PIERLESS_JOBS_OFF="com.example.api"
+calls="$(cat "$LAUNCHCTL_CALLS_LOG")"
+assert_exit 0 "$DEPLOY_EXIT" "apply, switched off: exits 0"
+assert_not_contains "$calls" "com.example.web" "apply, switched off: no launchctl call for a job marked off"
+assert_not_contains "$calls" "com.example.api" "apply, switched off: no launchctl call for a job in PIERLESS_JOBS_OFF"
+assert_not_contains "$calls" "kickstart" "apply, switched off: no kickstart for a job not loaded or disabled"
+assert_not_contains "$calls" "enable" "apply, switched off: nothing is enabled"
+assert_not_contains "$calls" "bootstrap" "apply, switched off: nothing is loaded"
+assert_contains "$DEPLOY_LOG" "apply: com.example.web: left: off in the file" "apply, switched off: the off job gives its reason"
+assert_contains "$DEPLOY_LOG" "apply: com.example.api: left: switched off" "apply, switched off: the PIERLESS_JOBS_OFF job gives its reason"
+assert_contains "$DEPLOY_LOG" "apply: com.example.gone: left: switched off (not loaded)" "apply, switched off: a job that is not loaded gives its reason"
+assert_contains "$DEPLOY_LOG" "apply: com.example.disabled: left: switched off (disabled)" "apply, switched off: a disabled job gives its reason"
+
+# A job whose definition file and code both changed is restarted one time:
+# by the reload of its definition, not again by the apply step.
+apply_fixture "$(job com.example.web web)" "$(job com.example.api api)"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh services/com.example.web.plist services/com.example.api.plist
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none HOME="$(new_tmpdir)" PIERLESS_SERVICES_DIR=services
+assert_exit 0 "$DEPLOY_EXIT" "apply, definition and code changed: exits 0"
+assert_eq "1" "$(grep -c "bootstrap gui/[0-9]* .*/com.example.web.plist" "$LAUNCHCTL_CALLS_LOG")" "apply, definition and code changed: the reload loads the job once"
+assert_eq "0" "$(kicks com.example.web)" "apply, definition and code changed: no second restart"
+assert_eq "0" "$(kicks com.example.api)" "apply, definition changed only: no second restart"
+assert_contains "$DEPLOY_LOG" "apply: com.example.web: left: its definition file changed, and the reload restarted it" "apply, definition and code changed: the line says the reload restarted it"
+assert_contains "$DEPLOY_LOG" "apply: com.example.api: left: its definition file changed" "apply, definition changed only: the job is due"
+
+# A failed restart fails the deploy with the job's label and the error; the
+# next run tries again.
+apply_fixture "$(job com.example.broken web)"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_exit 2 "$DEPLOY_EXIT" "apply, failed restart: the deploy fails"
+assert_contains "$DEPLOY_LOG" "apply: com.example.broken: failed: launchctl kickstart -k: Could not kickstart service: 5: Input/output error" "apply, failed restart: the log names the job and the launchctl error"
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
+assert_exit 2 "$DEPLOY_EXIT" "apply, failed restart: the next run fails again"
+assert_eq "2" "$(kicks com.example.broken)" "apply, failed restart: the next run tries the restart again"
+
+# apply read directly: a drain job, the usage, and a marker folder that
+# cannot be written.
+: > "$LAUNCHCTL_CALLS_LOG"
+apply_marks="$(new_tmpdir)/marks"
+PIERLESS_JOBS_OFF="com.example.cache" run_jobs apply "$plan_repo" "$plan_old" "$plan_new" "$apply_marks"
+assert_exit 0 "$JOBS_EXIT" "apply direct: exits 0"
+assert_eq "com.example.web: restarted
+com.example.queue: left: drain mode is not built yet
+com.example.idle: left: no change under its paths
+com.example.cache: left: switched off
+com.example.report: left: off in the file" "$JOBS_OUT" "apply direct: one line per job, one of each result"
+assert_eq "1" "$(kicks com.example.web)" "apply direct: the restart-mode job is restarted"
+blocked="$(new_tmpdir)/file"
+: > "$blocked"
+run_jobs apply "$plan_repo" "$plan_old" "$plan_new" "$blocked/marks"
+assert_exit 1 "$JOBS_EXIT" "apply direct, marker cannot be written: exits 1"
+assert_contains "$JOBS_OUT" "com.example.web: failed: cannot write its marker in $blocked/marks, so it is not restarted" "apply direct, marker cannot be written: the job is not restarted"
+assert_eq "1" "$(kicks com.example.web)" "apply direct, marker cannot be written: no kickstart"
+run_jobs apply "$plan_repo" "$plan_old" "$plan_new"
+assert_exit 64 "$JOBS_EXIT" "apply direct: three arguments are refused"
+run_jobs apply "$plan_repo" nope "$plan_new" "$apply_marks"
+assert_exit 64 "$JOBS_EXIT" "apply direct: an old commit that is not there exits 64"
+unstub_bin launchctl
+
 # --- the schema and the guide ----------------------------------------------
 if ! command -v python3 >/dev/null 2>&1; then
   skip "schema: python3 not on PATH"

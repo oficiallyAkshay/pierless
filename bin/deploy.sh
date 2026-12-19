@@ -28,6 +28,8 @@
 #   PIERLESS_KICK            space-separated launchd labels to kickstart -k
 #                             after any pull that moved HEAD, and again on a
 #                             run that resumes unfinished hooks; unset skips.
+#   PIERLESS_JOBS_OFF        space-separated labels of the job file this Mac
+#                             never restarts, or "all" (see docs/jobs.md).
 #   PIERLESS_PRUNE_WORKTREES true (default) or false.
 #   PIERLESS_SELF_LABEL      default the runner's label. A plist named for this
 #                             label is never loaded/unloaded from in here.
@@ -68,7 +70,9 @@
 # stash push itself failed; 5 fetch failed; 64 bad configuration (also
 # when origin has no PIERLESS_BRANCH, and when the pulled checkout's job
 # file, .pierless/jobs.json, is refused: no hook, reload or kickstart runs,
-# and the next run tries again; see docs/jobs.md).
+# and the next run tries again; see docs/jobs.md). After the hooks, the
+# apply step restarts each job of that file whose code changed, once per
+# commit; a failed restart exits 2 like a failed hook.
 #
 # Safety: never force-pushes or resets. The working tree is left alone
 # until we already know a fast-forward is about to happen — up to date,
@@ -370,6 +374,20 @@ check_jobs() {
   JOBS_REFUSED="$(bash "${PIERLESS_BIN}/jobs.sh" check "${REPO}" 2>&1 >/dev/null)" && return 0
   JOBS_REFUSED="${JOBS_REFUSED:-pierless: bin/jobs.sh failed with no reason}"
   return 1
+}
+
+# apply_jobs PRE HEAD — the apply step (bin/jobs.sh apply): restarts each
+# job of the job file whose code changed between PRE and HEAD, once for
+# HEAD. Its markers sit in PIERLESS_STATE_DIR/restarted, outside the
+# checkout. One log line per job; a failed restart fails the deploy like a
+# failed hook, and its line names the job and the launchctl error.
+apply_jobs() {
+  local out rc=0 line
+  out="$(bash "${PIERLESS_BIN}/jobs.sh" apply "${REPO}" "$1" "$2" "${PIERLESS_STATE_DIR}/restarted" 2>&1)" || rc=$?
+  while IFS= read -r line; do
+    [ -n "${line}" ] && log "apply: ${line}"
+  done <<< "${out}"; :
+  [ "${rc}" -eq 0 ] || HOOK_FAILED=1
 }
 
 # refuse_jobs DEPLOYED COMMITS [FROM TO] — ends a run whose job file was
@@ -754,6 +772,7 @@ if [ "${VERDICT}" = "resume" ]; then
   run_install_hooks "${RESUME_PRE}" "${CHANGED}"
   run_service_hooks "${RESUME_PRE}"
   run_kick
+  apply_jobs "${RESUME_PRE}" "${CURRENT_SHA}"
   prune_worktrees
   if [ "${HOOK_FAILED}" -eq 1 ]; then
     log "EXIT 2: a hook failed — see FAILED lines above (every remaining hook and the prune still ran)"
@@ -819,6 +838,7 @@ if git merge --ff-only "origin/${BRANCH}" >> "${LOG}" 2>&1; then
     run_install_hooks "${HOOK_RANGE_PRE}" "${CHANGED}"
     run_service_hooks "${HOOK_RANGE_PRE}"
     run_kick
+    apply_jobs "${HOOK_RANGE_PRE}" "${NEW_HEAD}"
     prune_worktrees
     [ "${HOOK_FAILED}" -eq 0 ] && write_marker "${NEW_HEAD}"
   fi
