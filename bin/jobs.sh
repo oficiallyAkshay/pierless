@@ -24,6 +24,8 @@
 #                                 NEW, prints one line per job and a summary,
 #                                 and writes the same as JSON to RESULT.
 #                                 Exits 1 when a job is not proven.
+#   jobs.sh undo REPO COMMIT      exits 0 when the job file at COMMIT has
+#                                 "undo": true, else 1
 #
 # A missing file means "no apply step": check prints nothing and exits 0. A
 # file that is not valid JSON, names an unknown field, repeats a label, has
@@ -57,6 +59,7 @@ usage: jobs.sh check REPO [COMMIT]
        jobs.sh plan REPO OLD NEW
        jobs.sh apply REPO OLD NEW MARKS
        jobs.sh prove REPO NEW MARKS RESULT
+       jobs.sh undo REPO COMMIT
 USAGE
 }
 
@@ -65,7 +68,8 @@ refuse() {
   exit 64
 }
 
-# parse_jobs — reads the job file on stdin. Prints one record per job
+# parse_jobs — reads the job file on stdin. Prints "undo<US>true|false",
+# then one record per job
 # (label, mode, signal, drain seconds, proof kind, proof value, proof
 # seconds, off, paths; fields split by US, paths by RS_PATHS), or one line
 # "refused<US><reason>" and exits 1.
@@ -235,10 +239,12 @@ END {
   ws()
   if (pos <= n) bad_json("text follows the end of the top-level object")
   if (T[""] != "object") fail("the top level must be an object with a jobs list")
-  u = unknown("", "\034$schema\034jobs\034")
+  u = unknown("", "\034$schema\034jobs\034undo\034")
   if (u != "") fail("unknown field \"" u "\" at the top level")
   if (T["/jobs"] != "array") fail("jobs must be a list")
+  if (T["/undo"] != "" && T["/undo"] != "boolean") fail("undo must be true or false")
   for (i = 0; i < N["/jobs"]; i++) check_job(i)
+  print "undo\037" (V["/undo"] == "true" ? "true" : "false")
   for (i = 0; i < N["/jobs"]; i++)
     print V["/jobs/" i "/label"] "\037" MODE[i] "\037" SIG[i] "\037" DRAIN[i] "\037" KIND[i] "\037" PVAL[i] "\037" PSEC[i] "\037" OFF[i] "\037" PATHS[i]
 }
@@ -246,10 +252,12 @@ AWK
 }
 
 # read_jobs REPO [COMMIT] — sets JOBS to the records of the job file, or to
-# "" when there is none; refuses (exit 64) a file that is wrong.
+# "" when there is none, and UNDO to its undo setting (false when there is
+# none); refuses (exit 64) a file that is wrong.
 read_jobs() {
   local repo="$1" commit="${2:-}" out
   JOBS=""
+  UNDO=false
   if [ -n "${commit}" ]; then
     git -C "${repo}" rev-parse --verify --quiet "${commit}^{commit}" >/dev/null \
       || { echo "pierless: ${commit} is not a commit in ${repo}" >&2; exit 64; }
@@ -260,7 +268,9 @@ read_jobs() {
     [ -f "${repo}/${JOBS_FILE}" ] && [ -r "${repo}/${JOBS_FILE}" ] || refuse "the file cannot be read"
     out="$(parse_jobs < "${repo}/${JOBS_FILE}")" || refuse "${out#refused"${US}"}"
   fi
-  JOBS="${out}"
+  UNDO="${out%%$'\n'*}"
+  UNDO="${UNDO#undo"${US}"}"
+  case "${out}" in *$'\n'*) JOBS="${out#*$'\n'}" ;; esac
 }
 
 # path_matches PATH FILE — true when FILE (repo-relative) is under the
@@ -648,6 +658,15 @@ cmd_prove() {
   [ "${failed}" -eq 0 ]
 }
 
+# cmd_undo REPO COMMIT — exits 0 when the job file at COMMIT turns the
+# undo on (bin/deploy.sh puts a checkout whose jobs are not proven back on
+# its last good commit), 1 when it is off or there is no job file.
+cmd_undo() {
+  [ $# -eq 2 ] || { usage >&2; exit 64; }
+  read_jobs "$1" "$2"
+  [ "${UNDO}" = true ]
+}
+
 [ $# -ge 1 ] || { usage >&2; exit 64; }
 VERB="$1"
 shift
@@ -656,6 +675,7 @@ case "${VERB}" in
   plan) cmd_plan "$@" ;;
   apply) cmd_apply "$@" ;;
   prove) cmd_prove "$@" ;;
+  undo) cmd_undo "$@" ;;
   --help|-h|help) usage ;;
   *) usage >&2; exit 64 ;;
 esac
