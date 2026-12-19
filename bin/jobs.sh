@@ -45,7 +45,7 @@ refuse() {
 # seconds, off, paths; fields split by US, paths by RS_PATHS), or one line
 # "refused<US><reason>" and exits 1.
 parse_jobs() {
-  awk '
+  awk -f /dev/fd/3 3<<'AWK'
 function fail(msg) { print "refused\037" msg; exit 1 }
 function line_at(p,   t) { t = substr(text, 1, p - 1); return gsub(/\n/, "", t) + 1 }
 function bad_json(msg) { fail("the file is not valid JSON: " msg " at line " line_at(pos)) }
@@ -211,7 +211,8 @@ END {
   for (i = 0; i < N["/jobs"]; i++) check_job(i)
   for (i = 0; i < N["/jobs"]; i++)
     print V["/jobs/" i "/label"] "\037" MODE[i] "\037" SIG[i] "\037" DRAIN[i] "\037" KIND[i] "\037" PVAL[i] "\037" PSEC[i] "\037" OFF[i] "\037" PATHS[i]
-}'
+}
+AWK
 }
 
 # read_jobs REPO [COMMIT] — sets JOBS to the records of the job file, or to
@@ -255,8 +256,8 @@ job_changed() {
   while IFS= read -r -d "${RS_PATHS}" p; do
     while IFS= read -r f; do
       [ -n "${f}" ] && path_matches "${p}" "${f}" && return 0
-    done <<< "${changed}"
-  done <<< "${paths}${RS_PATHS}"
+    done <<< "${changed}"; :
+  done <<< "${paths}${RS_PATHS}"; :
   return 1
 }
 
@@ -266,9 +267,8 @@ cmd_check() {
   read_jobs "$1" "${2:-}"
   [ -n "${JOBS}" ] || return 0
   while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
-    printf '%s\tmode=%s\tsignal=%s\tdrain_seconds=%s\tproof_%s=%s\tproof_seconds=%s\toff=%s\tpaths=%s\n' \
-      "${label}" "${mode}" "${signal}" "${drain}" "${kind}" "${value}" "${proof}" "${off}" "${paths//${RS_PATHS}/,}"
-  done <<< "${JOBS}"
+    printf '%s\tmode=%s\tsignal=%s\tdrain_seconds=%s\tproof_%s=%s\tproof_seconds=%s\toff=%s\tpaths=%s\n' "${label}" "${mode}" "${signal}" "${drain}" "${kind}" "${value}" "${proof}" "${off}" "${paths//${RS_PATHS}/,}"
+  done <<< "${JOBS}"; :
 }
 
 cmd_plan() {
@@ -295,7 +295,7 @@ cmd_plan() {
     else
       echo "${label}: restart"
     fi
-  done <<< "${JOBS}"
+  done <<< "${JOBS}"; :
 }
 
 [ $# -ge 1 ] || { usage >&2; exit 64; }
