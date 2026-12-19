@@ -116,6 +116,10 @@ assert_not_contains "$DEPLOY_STDOUT" "fast-forward" "held: the dry run plans no 
   git push -q origin main
 )
 fixed="$(git -C "$DEV" rev-parse HEAD)"
+DEPLOY_ARGS=--dry-run deploy_undo
+assert_contains "$DEPLOY_STDOUT" "plan: clear the hold: origin/main is no longer $BAD" "newer commit: the dry run plans to clear the hold"
+assert_eq "$BAD $GOOD" "$(cat "$UNDO_STATE/held")" "newer commit: the dry run keeps the hold"
+assert_eq "$GOOD" "$(host_head)" "newer commit: the dry run leaves the checkout"
 deploy_undo
 assert_exit 0 "$DEPLOY_EXIT" "newer commit: the deploy exits 0"
 assert_eq "$fixed" "$(host_head)" "newer commit: the checkout is on it"
@@ -204,5 +208,35 @@ assert_contains "$DEPLOY_LOG" "UNDO: FAILED, the undo is not proven either on $G
 assert_eq "EXIT 2: $BAD not proven (com.example.web), and the undo to $GOOD not proven either (com.example.web); revert it: git revert --no-edit $GOOD..$BAD" "$(last_line)" "undo not proven: the last line names both"
 assert_eq "$BAD $GOOD" "$(cat "$UNDO_STATE/held")" "undo not proven: the checkout is held"
 assert_eq "$GOOD" "$(cat "$UNDO_STATE/last-good-sha")" "undo not proven: the last good commit stays"
+
+# A failed commit that came in by a merge: the revert line reverts each
+# commit of its first-parent line, the merge with -m 1, newest first.
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+(
+  cd "$DEV" || exit 1
+  echo note >> README.md
+  git commit -q -am "a note"
+  git checkout -q -b topic
+  echo broken > web/broken
+  git add web/broken
+  git commit -q -m "break the job"
+  git checkout -q main
+  git merge -q --no-ff -m "merge topic" topic
+  git push -q origin main
+)
+BAD="$(git -C "$DEV" rev-parse HEAD)"
+note="$(git -C "$DEV" rev-parse HEAD^1)"
+deploy_undo
+assert_exit 2 "$DEPLOY_EXIT" "merge: the deploy step fails"
+assert_eq "$GOOD" "$(host_head)" "merge: the checkout is on the last good commit"
+assert_contains "$DEPLOY_LOG" "UNDO: revert it in the repository: git revert --no-edit -m 1 $BAD && git revert --no-edit $note" "merge: the revert line reverts the merge with -m 1, then the commit before it"
+
+# A reset that fails (a hook left the index locked) changes nothing more and
+# says so.
+undo_fixture true "$PROVES_UNLESS_BROKEN"
+push_broken
+deploy_undo PIERLESS_INSTALL='broken=touch "$(git rev-parse --git-dir)/index.lock"'
+refused "reset fails" "git reset to $GOOD failed"
+rm -f "$HOST/.git/index.lock"
 
 test_summary_and_exit
