@@ -11,6 +11,10 @@
     "jobs": {
       "type": "array",
       "items": { "$ref": "#/$defs/job" }
+    },
+    "undo": {
+      "description": "true puts the checkout back on its last good commit when a restarted job is not proven. Off by default. Guide: docs/jobs.md, Undo.",
+      "type": "boolean"
     }
   },
   "$defs": {

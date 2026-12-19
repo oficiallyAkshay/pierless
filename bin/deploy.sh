@@ -447,13 +447,16 @@ revert_line() {
 # file at BAD has "undo": true. Puts the checkout back on the last good
 # commit, runs the hooks and the apply and proof steps from BAD to it (their
 # markers in PIERLESS_STATE_DIR/undo-restarted, the result in
-# undo-proof.json), and holds it there. It refuses, and changes nothing,
-# with no last good commit, a last good commit that is not an older commit
-# of BAD, a checkout that is no longer on BAD of origin/BRANCH, or edits in
-# the checkout. Logs one UNDO block and sets UNDO_EXIT, the run's last line.
+# undo-proof.json), and holds it there (HELD_FILE: "BAD GOOD"). It refuses,
+# and changes nothing, with no last good commit, a last good commit that is
+# not an older commit of BAD, a checkout that is no longer on BAD of
+# origin/BRANCH, or edits in the checkout. Logs one UNDO block and sets
+# UNDO_EXIT, the run's last line; does nothing (UNDO_EXIT empty) when the
+# undo is off.
 UNDO_EXIT=""
 undo() {
-  local bad="$1" good="" why="" failed="${NOT_PROVEN}" revert="" changed undo_failed
+  local bad="$1" good="" why="" failed="${NOT_PROVEN}" revert="" changed
+  [ -n "${failed}" ] || return 0
   bash "${PIERLESS_BIN}/jobs.sh" undo "${REPO}" "${bad}" 2>/dev/null || return 0
   [ -f "${GOOD_FILE}" ] && good="$(tr -d '[:space:]' < "${GOOD_FILE}" 2>/dev/null)"
   if [ -z "${good}" ]; then
@@ -463,26 +466,23 @@ undo() {
   else
     revert="$(revert_line "${good}" "${bad}")"
     if [ "$(git symbolic-ref --short -q HEAD)" != "${BRANCH}" ] || [ "$(git rev-parse HEAD)" != "${bad}" ] \
-       || ! git merge-base --is-ancestor HEAD "origin/${BRANCH}" 2>/dev/null; then
+       || [ "$(git rev-parse "origin/${BRANCH}")" != "${bad}" ]; then
       why="the checkout has diverged: it is no longer on ${bad} of origin/${BRANCH}"
     elif [ -n "$(git status --porcelain 2>/dev/null)" ]; then
       why="the checkout has uncommitted edits that Pierless did not stash"
     fi
   fi
   log "UNDO: ${bad} failed its proof; not proven: ${failed}"
+  if [ -z "${why}" ] && ! git reset --hard --quiet "${good}" >> "${LOG}" 2>&1; then
+    why="git reset to ${good} failed"
+  fi
   if [ -n "${why}" ]; then
-    log "UNDO: refused, ${why}; the checkout stays on ${bad}"
+    log "UNDO: no undo, ${why}; the checkout stays on ${bad}"
     [ -n "${revert}" ] && log "UNDO: revert it in the repository: ${revert}"
     UNDO_EXIT="EXIT 2: jobs not proven on ${bad} (${failed}), and no undo: ${why}"
     return 0
   fi
-  if ! git reset --hard --quiet "${good}" >> "${LOG}" 2>&1; then
-    log "UNDO: refused, git reset to ${good} failed; the checkout stays on ${bad}"
-    UNDO_EXIT="EXIT 2: jobs not proven on ${bad} (${failed}), and the reset to ${good} failed"
-    return 0
-  fi
-  printf '%s %s\n' "${bad}" "${good}" > "${HELD_FILE}"
-  log "UNDO: the checkout is back on ${good}, the last good commit, and held there: a later deploy of ${bad} does nothing"
+  write_marker "${bad} ${good}" "${HELD_FILE}"
   HOOK_FAILED=0
   changed=$(git diff --name-only "${bad}" "${good}" 2>>"${LOG}")
   run_install_hooks "${bad}" "${changed}"
@@ -490,17 +490,38 @@ undo() {
   run_kick
   rm -rf "${PIERLESS_STATE_DIR}/undo-restarted"
   apply_jobs "${bad}" "${good}" "${PIERLESS_STATE_DIR}/undo-restarted" "${PIERLESS_STATE_DIR}/undo-proof.json" "undo "
-  undo_failed="${HOOK_FAILED}"
-  HOOK_FAILED=1
-  if [ "${undo_failed}" -eq 0 ]; then
+  if [ "${HOOK_FAILED}" -eq 0 ]; then
     write_marker "${good}"
-    log "UNDO: the hooks and restarts on ${good} passed, and its jobs are proven"
-    UNDO_EXIT="EXIT 2: ${bad} undone, not proven: ${failed}; the checkout is on ${good}; revert it: ${revert}"
+    log "UNDO: the checkout is on ${good}, the last good commit; its hooks passed and its jobs are proven"
+    log "UNDO: held: a later deploy of ${bad} does nothing; a newer commit deploys as usual"
+    log "UNDO: revert it in the repository: ${revert}"
+    UNDO_EXIT="EXIT 2: ${bad} undone (not proven: ${failed}); the checkout is on ${good}; revert it: ${revert}"
   else
-    log "UNDO: FAILED, the undo is not proven either: ${NOT_PROVEN:-a hook or restart failed} on ${good}; nothing more is changed"
+    log "UNDO: FAILED, the undo is not proven either on ${good}: ${NOT_PROVEN:-a hook or restart failed}; nothing more is changed"
+    log "UNDO: revert it in the repository: ${revert}"
     UNDO_EXIT="EXIT 2: ${bad} not proven (${failed}), and the undo to ${good} not proven either (${NOT_PROVEN:-a hook or restart failed}); revert it: ${revert}"
   fi
-  log "UNDO: revert it in the repository: ${revert}"
+  HOOK_FAILED=1
+}
+
+# held TARGET — true when an undo holds the checkout and TARGET (the tip of
+# origin/BRANCH) is still the commit it undid: logs why nothing is
+# deployed. A TARGET that moved clears the hold.
+held() {
+  local bad good
+  [ -f "${HELD_FILE}" ] || return 1
+  read -r bad good < "${HELD_FILE}" || true
+  if [ "$1" = "${bad}" ]; then
+    log "HELD: the checkout stays on ${good}, the last good commit: ${bad} was undone; a newer commit on origin/${BRANCH} clears the hold"
+    return 0
+  fi
+  if dry; then
+    log "plan: clear the hold: origin/${BRANCH} is no longer ${bad}"
+  else
+    rm -f "${HELD_FILE}"
+    log "hold cleared: origin/${BRANCH} is no longer ${bad}"
+  fi
+  return 1
 }
 
 # refuse_jobs DEPLOYED COMMITS [FROM TO] — ends a run whose job file was
@@ -628,6 +649,7 @@ if dry; then
   remote_line=$(git ls-remote --exit-code origin "refs/heads/${BRANCH}" 2>/dev/null) || remote_rc=$?
   [ "${remote_rc}" = 2 ] && refuse "origin/${BRANCH} not found"
   REMOTE_SHA=$(printf '%s' "${remote_line}" | cut -f1)
+  [ -n "${REMOTE_SHA}" ] && held "${REMOTE_SHA}" && exit 0
   PARKED_FILES="$(git status --porcelain 2>/dev/null | cut -c4-)"
   PARKED_COUNT=0
   [ -n "${PARKED_FILES}" ] && PARKED_COUNT=$(printf '%s\n' "${PARKED_FILES}" | grep -c .)
@@ -858,6 +880,11 @@ debug "fetch --prune origin OK"
 git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}" >/dev/null \
   || refuse "origin/${BRANCH} not found"
 
+if held "$(git rev-parse "origin/${BRANCH}")"; then
+  write_output false 0
+  exit 0
+fi
+
 # --- Decide BEFORE touching anything whether a pull is needed, then heal -
 decide "origin/${BRANCH}"
 debug "behind=${BEHIND} ahead=${AHEAD} verdict=${VERDICT}"
@@ -887,12 +914,13 @@ if [ "${VERDICT}" = "resume" ]; then
   run_kick
   apply_jobs "${RESUME_PRE}" "${CURRENT_SHA}"
   prune_worktrees
+  undo "${CURRENT_SHA}"
   if [ "${HOOK_FAILED}" -eq 1 ]; then
-    log "EXIT 2: a hook failed — see FAILED lines above (every remaining hook and the prune still ran)"
+    log "${UNDO_EXIT:-EXIT 2: a hook failed — see FAILED lines above (every remaining hook and the prune still ran)}"
     write_output false 0
     exit 2
   fi
-  write_marker "${CURRENT_SHA}"
+  deployed_clean "${CURRENT_SHA}"
   # The resumed hooks finished: report a deploy so on_recovery can fire.
   write_output true 0
   exit 0
@@ -953,7 +981,7 @@ if git merge --ff-only "origin/${BRANCH}" >> "${LOG}" 2>&1; then
     run_kick
     apply_jobs "${HOOK_RANGE_PRE}" "${NEW_HEAD}"
     prune_worktrees
-    [ "${HOOK_FAILED}" -eq 0 ] && write_marker "${NEW_HEAD}"
+    [ "${HOOK_FAILED}" -eq 0 ] && deployed_clean "${NEW_HEAD}"
   fi
 
   if [ "${PARKED_COUNT}" -gt 0 ]; then
@@ -971,8 +999,9 @@ if git merge --ff-only "origin/${BRANCH}" >> "${LOG}" 2>&1; then
   fi
 
   [ -n "${JOBS_REFUSED}" ] && refuse_jobs true "${BEHIND}" "${PRE_MERGE_SHA}" "${NEW_HEAD}"
+  undo "${NEW_HEAD}"
   if [ "${HOOK_FAILED}" -eq 1 ]; then
-    log "EXIT 2: a hook failed — see FAILED lines above (every remaining hook and the prune still ran)"
+    log "${UNDO_EXIT:-EXIT 2: a hook failed — see FAILED lines above (every remaining hook and the prune still ran)}"
     write_output true "${BEHIND}" "${PRE_MERGE_SHA}" "${NEW_HEAD}"
     exit 2
   fi
