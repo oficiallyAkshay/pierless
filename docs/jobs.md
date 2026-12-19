@@ -17,6 +17,10 @@ Each entry of `jobs` is one launchd job:
 - `proof`: optional. How Pierless reads the commit the job runs. Give `file`, a file the job writes its commit to, or `command`, a command that prints it. `seconds` is the longest wait for the new commit to show. See [Proof](#proof).
 - `off`: optional. `true` means Pierless never restarts this job.
 
+One more field sits at the top level, beside `jobs`:
+
+- `undo`: optional, `false` by default. `true` puts the checkout back on its last good commit when a restarted job is not proven. See [Undo](#undo).
+
 ## Example
 
 A made-up repository with a web server, a queue worker that must finish its current task, and a nightly report that is switched off for now:
@@ -193,11 +197,71 @@ proof: com.example.api: not proven: 9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b, ex
 proof: 4 job(s): 1 proven, 1 running (no commit proof), 1 draining, 1 not proven
 ```
 
-A job that is not proven fails the deploy step with exit 2, like a failed hook. Pierless does not restart it again for that commit, and does not undo the deploy. A later deploy of the same commit reads its proof again; a proven job is not read again.
+A job that is not proven fails the deploy step with exit 2, like a failed hook. Pierless does not restart it again for that commit, and does not undo the deploy unless the file turns on [Undo](#undo). A later deploy of the same commit reads its proof again; a proven job is not read again.
 
 The same result is written as JSON to `proof.json` in the state folder (`~/.pierless` by default), outside every checkout, so a status page or a later step can read it. [proof.schema.json](proof.schema.json) is its schema. It holds the commit, the time, `ok` (false when a job is not proven), and one entry for each job with its `result`, the kind of `proof`, and what was `read`. A deploy that restarts no job leaves the file as it was.
 
 `PIERLESS_PROOF_WAIT` (default 30), `PIERLESS_PROOF_SETTLE` (default 5) and `PIERLESS_PROOF_POLL` (default 1) set the wait of a job with no proof check, its settle time, and the seconds between two reads.
+
+## Undo
+
+A job that does not come back on the new commit leaves the Mac with new code on disk and a job that is down or in a crash loop. With `"undo": true` at the top level of the job file, Pierless puts the checkout back on the last commit that was proven good, and you revert the bad change in the repository.
+
+```text
+{"undo": true, "jobs": [{"label": "com.example.web", "paths": ["web"], "mode": "restart", "proof": {"file": "run/web.commit", "seconds": 30}}]}
+```
+
+The undo is off when the field is missing or `false`: a job that is not proven then only fails the deploy, and the checkout stays on the new commit.
+
+The last good commit is the commit of the last deploy whose hooks passed and whose restarted jobs were all proven (with no job file, the last deploy that succeeded). Pierless records it in `last-good-sha` in the state folder (`~/.pierless` by default), outside every checkout.
+
+When the proof step reports a job `not proven`, Pierless:
+
+1. Resets the checkout to the last good commit.
+2. Runs the hooks for that commit, as a normal deploy does.
+3. Restarts the jobs whose code changed, and proves them on the last good commit. Their lines start with `undo proof:`, and the result is in `undo-proof.json`.
+4. Holds the checkout there. A later deploy of the same failed commit does nothing and logs `HELD:` with the reason. A newer commit on the branch clears the hold and deploys as usual. The hold is the file `held` in the state folder.
+
+The deploy step still fails with exit 2, so the workflow run is red. The log holds one block, and its last line, which the action passes to `on_failure` as `PIERLESS_REASON`, holds all of it:
+
+```text
+UNDO: 3f1c2a9e failed its proof; not proven: com.example.web
+UNDO: the checkout is on 9a8b7c6d, the last good commit; its hooks passed and its jobs are proven
+UNDO: held: a later deploy of 3f1c2a9e does nothing; a newer commit deploys as usual
+UNDO: revert it in the repository: git revert --no-edit 9a8b7c6d..3f1c2a9e
+EXIT 2: 3f1c2a9e undone (not proven: com.example.web); the checkout is on 9a8b7c6d; revert it: git revert --no-edit 9a8b7c6d..3f1c2a9e
+```
+
+The log gives full commits; they are cut short here. Run the `git revert` line in a clone of the repository and merge the result: that is the newer commit that clears the hold. When the range holds a merge, the line reverts each commit of the branch one at a time, newest first, with `-m 1` for a merge. Pierless does not revert in the repository, open an issue or send a message.
+
+### Limits
+
+Pierless never moves the checkout forward or to another branch: the last good commit must be an older commit of the failed one. In each case below there is no undo. The block says why (`UNDO: no undo, <reason>`), the checkout stays on the failed commit, and the step fails:
+
+- No last good commit is recorded: the first deploy of the checkout.
+- The last good commit is not an older commit of the failed one.
+- The checkout has uncommitted edits that Pierless did not just stash. Edits it parked before the pull stay in the stash and do not stop the undo.
+- The checkout has diverged: it is no longer on the failed commit of `origin/<branch>`, for example because a hook made a commit.
+
+When the undo itself is not proven, Pierless stops. The checkout stays on the last good commit, held, nothing more changes, and the block and the last line name both failures.
+
+### Send your own alert
+
+The `on_failure` command runs on every failed deploy, with the last line in `PIERLESS_REASON`. A command that acts only on an undo looks for the revert line. This one opens an issue with it:
+
+```sh
+#!/bin/sh
+# bin/on-undo.sh: the on_failure command; opens an issue when Pierless undid a deploy.
+case "$PIERLESS_REASON" in
+  *"revert it: "*)
+    gh issue create --title "Deploy $PIERLESS_TO_SHA undone on the Mac" \
+      --body "$PIERLESS_REASON
+
+Run: $PIERLESS_RUN_URL" ;;
+esac
+```
+
+Name it in the deploy job: `on_failure: /Users/you/myapp/bin/on-undo.sh`. The examples `on-failure-*.sh` send the same line to Slack, ntfy or mail.
 
 ## Plan
 
