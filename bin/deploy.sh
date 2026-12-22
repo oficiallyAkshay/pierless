@@ -482,7 +482,7 @@ revert_line() {
 # (UNDO_EXIT empty) when the undo is off.
 UNDO_EXIT=""
 undo() {
-  local bad="$1" good="" why="" failed="${NOT_PROVEN}" blamed=() revert="" changed c to=""
+  local bad="$1" good="" why="" failed="${NOT_PROVEN}" revert="" changed c to="" blamed=()
   for c in ${DRAINS_PROVEN}; do
     [ -f "${GOOD_FILE}" ] && git merge-base --is-ancestor "$(tr -d '[:space:]' < "${GOOD_FILE}")" "${c}" 2>/dev/null \
       && advance_good "${c}"
@@ -493,7 +493,7 @@ undo() {
   # for two blamed commits on lines of their own.
   for c in ${BLAMED}; do
     git merge-base --is-ancestor "${c}" "${bad}" 2>/dev/null || c="${bad}"
-    blamed[${#blamed[@]}]="${c}"
+    blamed+=("${c}")
   done
   to="$(git merge-base --independent "${blamed[@]}")"
   case "${to}" in *[[:space:]]*) to="${bad}" ;; esac
