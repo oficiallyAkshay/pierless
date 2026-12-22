@@ -6,6 +6,32 @@ The file is `.pierless/jobs.json` in your repository. Pierless reads it from the
 
 Pierless checks the file on every deploy, and after the pull and its hooks it restarts the jobs in `restart` mode whose code changed and sends the jobs in `drain` mode their signal. Then it waits for each restarted job to prove that it runs the new commit. `pierless plan` shows what a deploy would do to each job.
 
+## Start in five minutes
+
+You need a repository that Pierless already deploys, and one or more launchd jobs that run code from its checkout. The names below are made up: put your own labels and folders in their place. A test (`tests/jobs.test.sh`, "quick start") runs these steps.
+
+1. **Write the file.** Add `.pierless/jobs.json` with one entry for each job:
+
+   ```text
+   {
+     "undo": true,
+     "jobs": [
+       {"label": "com.example.app", "paths": ["app"], "mode": "restart",
+        "proof": {"file": "run/app.commit", "seconds": 30}},
+       {"label": "com.example.worker", "paths": ["worker"], "mode": "drain",
+        "drain": {"signal": "TERM", "seconds": 600}}
+     ]
+   }
+   ```
+
+2. **Pick a mode for each job.** `restart` ends the job and starts it again at once: use it for a server or a loop that can stop at any time. `drain` sends a signal and lets the job finish its work first: use it for a worker in a long task, and give that job `KeepAlive` in its plist. See [Restarts](#restarts) and [Drain](#drain).
+
+3. **Let each job prove its commit.** When the job starts, it writes the commit it runs, for example `git rev-parse HEAD > run/app.commit`. Add `run/` to `.gitignore`. A job with no `proof` is only checked to be running again. See [Proof](#proof).
+
+4. **Check the file and see the plan.** In your checkout, run `<pierless>/bin/jobs.sh check .`, where `<pierless>` is your clone of Pierless. It prints one line for each job, or the reason it refuses the file. Then commit the file and run `PIERLESS_REPO=. <pierless>/bin/pierless plan HEAD~1 HEAD` for a dry run. It prints what a deploy between the two commits would do to each job and changes nothing. See [Plan](#plan).
+
+5. **Merge.** The first deploy with the file restarts nothing. From the next merge on, each job whose `paths` changed is restarted or drained, and each restarted job must prove the new commit. With `"undo": true`, a job that does not prove it puts the checkout back on the last good commit, and the log names the `git revert` to run. The undo has limits: read [Undo](#undo) and its [Limits](#limits) before you turn it on.
+
 ## Fields
 
 Each entry of `jobs` is one launchd job:
