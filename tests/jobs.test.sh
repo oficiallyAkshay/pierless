@@ -276,6 +276,30 @@ git -C "$whole_repo" commit -q -am two
 run_jobs plan "$whole_repo" HEAD~1 HEAD
 assert_eq "com.example.all: restart" "$JOBS_OUT" "plan: a job whose path is . restarts on any change"
 
+# --- quick start: the guide's five-minute steps work as written ------------
+# Step 1's file passes the check, and step 4's plan, through bin/pierless
+# with PIERLESS_REPO, restarts the job and drains the worker on a change.
+quick_repo="$(new_tmpdir)/repo"
+git init -q "$quick_repo"
+git -C "$quick_repo" config user.email "t@example.com"
+git -C "$quick_repo" config user.name "t"
+mkdir -p "$quick_repo/.pierless" "$quick_repo/app" "$quick_repo/worker"
+awk '/^## Start in five minutes/ { s = 1 } s && /^   ```text$/ { on = 1; next } on && /^   ```$/ { exit } on { sub(/^   /, ""); print }' "$GUIDE" > "$quick_repo/.pierless/jobs.json"
+echo one > "$quick_repo/app/main.sh"
+echo one > "$quick_repo/worker/main.sh"
+git -C "$quick_repo" add .pierless app worker
+git -C "$quick_repo" commit -q -m one
+run_jobs check "$quick_repo"
+assert_exit 0 "$JOBS_EXIT" "quick start: the step 1 file passes the check"
+assert_contains "$JOBS_OUT" "com.example.worker${T}mode=drain${T}signal=TERM" "quick start: the worker is a drain job"
+assert_eq "true" "$(bash "$JOBS_SCRIPT" undo "$quick_repo" HEAD && echo true)" "quick start: the step 1 file turns the undo on"
+echo two >> "$quick_repo/app/main.sh"
+echo two >> "$quick_repo/worker/main.sh"
+git -C "$quick_repo" commit -q -am two
+quick_plan="$(cd "$quick_repo" && PIERLESS_REPO=. bash "$REPO_ROOT/bin/pierless" plan HEAD~1 HEAD)"
+assert_eq "com.example.app: restart
+com.example.worker: drain (TERM, up to 600s)" "$quick_plan" "quick start: the step 4 plan restarts the app and drains the worker"
+
 run_jobs plan "$plan_repo" "$plan_new" "$plan_old~1"
 assert_exit 64 "$JOBS_EXIT" "plan: a commit that is not there exits 64"
 assert_contains "$JOBS_ERR" "is not a commit" "plan: names the missing commit"
