@@ -117,7 +117,7 @@ A failed restart fails the deploy step with exit 2, like a failed hook.
 
 Some jobs must not be ended in the middle of their work: a worker that holds a half-written branch, or a queue consumer in a long task. Give such a job `mode: drain`. A due drain job is not ended. Pierless sends it the signal in `drain.signal` with `launchctl kill`, and the job finishes its current work and exits. launchd then starts it again on the new code, so give the job `KeepAlive` in its plist.
 
-Pierless records each drain in the `restarted` folder of its state folder, next to the restart markers and outside every checkout: the job, the commit, the time it started, and the process it signalled. The record goes when the job reports the new commit: a new process runs under the label, or the proof file shows the newest commit.
+Pierless keeps one drain record for each job in the `drains` folder of its state folder, outside every checkout: the job, the commit, the time it started, and the process it signalled. The deploy and its undo share that record. Every deploy checks an open drain, also a deploy that changes only other jobs. The record goes when the job reports the new commit: a new process runs under the label, or the proof file shows the newest commit. That deploy then reads the job's proof.
 
 While a drain is open, a later deploy sends no second signal and does not end the job. It records that the job will come up on the newer commit and moves on. So merges that arrive faster than the job drains never end the drain by force.
 
@@ -211,7 +211,7 @@ Its entry in the job file, with `run/` in `.gitignore`:
 
 A job with no `proof` is checked the plain way: launchd must report it running, under a process id other than the one before the restart, and the job must keep that process id for a short settle time (5 seconds). It waits up to 30 seconds. This proof is weaker, so its line says so.
 
-A `drain` job with an open drain is not read and does not fail the deploy: its line says `draining`. Its proof is read when the drain ends, on a later deploy: the deploy that sees the new process, or the one that ends the drain by force.
+A `drain` job with an open drain is not read and does not fail the deploy: its line says `draining`. Its proof is read when the drain ends, on a later deploy, whichever jobs that deploy changes: the deploy that sees the new process, or the one that ends the drain by force. A job that reports the commit it drained for, or the deploy's commit, is proven. A job not proven fails the deploy and leads to the undo, as for a restarted job.
 
 Each deploy logs one line for each restarted job, then one summary line:
 

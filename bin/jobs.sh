@@ -371,19 +371,35 @@ stamp() {
   date -u -r "$1" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || date -u -d "@$1" '+%Y-%m-%d %H:%M UTC'
 }
 
-# drain_job LABEL SIGNAL SECONDS KIND VALUE REPO NEW MARKS INFO — the apply
-# step for one due job in drain mode. INFO is its `launchctl print` output;
-# its pid line says the job is running. A running job gets SIGNAL and is
-# not ended: it finishes its work, exits, and launchd starts it on the new
-# code. The record MARKS/<label>@drain holds the commit the drain started
-# for, its start time, the pid it signalled and the newest commit since.
-# While that pid still runs and the proof file does not show the newest
-# commit, a later deploy sends no second signal: it notes its commit and
-# moves on, until the drain is older than SECONDS, when the job is ended
-# with kickstart -k. A job that is not running is started.
+# drain_record MARKS LABEL — the path of LABEL's one drain record, in the
+# drains folder beside MARKS (PIERLESS_STATE_DIR/drains for a deploy), so the
+# deploy and its undo, each with its own marker folder, share it. A record
+# an older Pierless left in MARKS is moved there.
+drain_record() {
+  local drains
+  drains="$(dirname "$1")/drains"
+  mkdir -p "${drains}" 2>/dev/null
+  [ -f "$1/$2@drain" ] && [ ! -f "${drains}/$2@drain" ] && mv -f "$1/$2@drain" "${drains}/" 2>/dev/null
+  echo "${drains}/$2@drain"
+}
+
+# drain_job LABEL SIGNAL SECONDS KIND VALUE REPO NEW MARKS INFO DUE — the
+# apply step for one job in drain mode. INFO is its `launchctl print`
+# output; its pid line says the job is running. A due running job gets
+# SIGNAL and is not ended: it finishes its work, exits, and launchd starts
+# it on the new code. Its record (drain_record) holds the commit the drain
+# started for, its start time, the pid it signalled and the newest commit
+# since. While that pid still runs and the proof file does not show the
+# newest commit, a later deploy sends no second signal: it notes its commit
+# and moves on, until the drain is older than SECONDS, when the job is
+# ended with kickstart -k. A job that is not running is started. With DUE
+# empty (no change under its paths) only the open record is checked: a
+# closed drain writes the marker for NEW, "restarted <epoch> <pid> <newest>",
+# so prove reads the job, and nothing is signalled.
 drain_job() {
   local label="$1" signal="SIG${2#SIG}" seconds="$3" kind="$4" value="$5" repo="$6" new="$7" marks="$8"
-  local record="$8/$1@drain" pid shown="" commit started opid newest age err
+  local record pid shown="" commit started opid newest age err
+  record="$(drain_record "${marks}" "${label}")"
   pid="$(printf '%s\n' "$9" | awk '$1 == "pid" && $2 == "=" { print $3; exit }')"
   if [ -f "${record}" ]; then
     read -r commit started opid newest < "${record}"
@@ -406,6 +422,11 @@ drain_job() {
     # The job exited and came back, or reports the newest commit: closed.
     # A commit noted during the drain is now read by prove.
     rm -f "${record}"
+    if [ -z "${10}" ]; then
+      [ -s "${marks}/${label}@${new}" ] || echo "restarted $(date +%s) ${opid} ${newest}" > "${marks}/${label}@${new}"
+      echo "${label}: drain: closed, its proof is read"
+      return 0
+    fi
     [ -f "${marks}/${label}@${new}" ] && [ ! -s "${marks}/${label}@${new}" ] \
       && echo "restarted ${started} ${opid}" > "${marks}/${label}@${new}"
   fi
@@ -435,7 +456,8 @@ drain_job() {
 # (a retry, a resumed deploy) leaves the job alone; a failed restart removes
 # its marker, so the next run tries again. A job that is not loaded or is
 # disabled is left alone: apply never loads or enables a job. A job in drain
-# mode goes to drain_job. The marker of a kickstart holds "restarted <epoch>
+# mode goes to drain_job, and so does one that is not due but has an open
+# drain, to close it. The marker of a kickstart holds "restarted <epoch>
 # <pid before it>", which prove reads. With no job
 # file at OLD (the first deploy after the file appears) there is no earlier
 # commit: nothing is restarted and every marker for NEW is written.
@@ -465,6 +487,9 @@ cmd_apply() {
     fi
     { [ -n "${definition}" ] || job_changed "${paths}" "${changed}"; } && due=due
     reason="$(leave_reason "${off}" "${label}" "${due}")"
+    # A drain job that is not due still has its open drain checked.
+    [ "${mode}" = "drain" ] && [ "${reason}" = "no change under its paths" ] \
+      && [ -f "$(drain_record "${marks}" "${label}")" ] && reason=""
     if [ -n "${reason}" ]; then
       echo "${label}: left: ${reason}"
     elif [ "${mode}" != "drain" ] && [ -e "${marks}/${label}@${new}" ]; then
@@ -483,7 +508,7 @@ cmd_apply() {
         continue
       fi
       if [ "${mode}" = "drain" ]; then
-        drain_job "${label}" "${signal}" "${drain}" "${kind}" "${value}" "${repo}" "${new}" "${marks}" "${info}" || failed=1
+        drain_job "${label}" "${signal}" "${drain}" "${kind}" "${value}" "${repo}" "${new}" "${marks}" "${info}" "${due}" || failed=1
         continue
       fi
       if ! echo "restarted $(date +%s) $(pid_of "${info}")" > "${marks}/${label}@${new}" 2>/dev/null; then
@@ -559,15 +584,17 @@ add_result() {
 # pid for PIERLESS_PROOF_SETTLE seconds. Each job waits up to its own
 # proof.seconds (PIERLESS_PROOF_WAIT with no proof check) from its restart;
 # all jobs share one wait, and it ends as soon as the last is read. A
-# drain-mode job with an open drain (its record MARKS/<label>@drain, and a
-# marker for NEW) is reported draining and not read; apply hands its proof
-# to a later run once the drain ends. A proven job's marker becomes "proven", so a later
+# drain-mode job with an open drain (its drain_record, and a marker for NEW)
+# is reported draining and not read; apply hands its proof to a later run
+# once the drain ends, with the commit it drained for as a fourth word of
+# the marker: a proof that shows that commit proves the job too. A proven
+# job's marker becomes "proven", so a later
 # run for NEW does not read it again; a job not proven is read again on a
 # later run. Prints one line per job and a summary, writes them as JSON to
 # RESULT, and exits 1 when a job is not proven. Nothing to prove: no output.
 cmd_prove() {
   [ $# -eq 4 ] || { usage >&2; exit 64; }
-  local repo="$1" new="$2" marks="$3" result="$4" uid now pending="" rest word epoch oldpid deadline seen info pid
+  local repo="$1" new="$2" marks="$3" result="$4" uid now pending="" rest word epoch oldpid expect deadline seen info pid
   local label mode signal drain kind value proof off paths result_word read line
   local wait="${PIERLESS_PROOF_WAIT:-30}" settle="${PIERLESS_PROOF_SETTLE:-5}" poll="${PIERLESS_PROOF_POLL:-1}"
   local n=0 proven=0 running=0 draining=0 failed=0 json="" sep="" ok
@@ -576,25 +603,27 @@ cmd_prove() {
   [ -n "${JOBS}" ] || return 0
   uid="$(id -u)"
   while IFS="${US}" read -r label mode signal drain kind value proof off paths; do
-    if [ "${mode}" = "drain" ] && [ -f "${marks}/${label}@drain" ] && [ -f "${marks}/${label}@${new}" ]; then
+    if [ "${mode}" = "drain" ] && [ -f "$(drain_record "${marks}" "${label}")" ] && [ -f "${marks}/${label}@${new}" ]; then
       add_result "${label}" draining "${kind:-none}" "" "draining"
       continue
     fi
     [ -f "${marks}/${label}@${new}" ] || continue
-    read -r word epoch oldpid < "${marks}/${label}@${new}" || :
+    expect=""
+    read -r word epoch oldpid expect < "${marks}/${label}@${new}" || :
     [ "${word}" = "restarted" ] || continue
     case "${epoch}" in *[!0-9]*|"") epoch="$(date +%s)" ;; esac
     deadline=$((epoch + ${proof:-${wait}}))
-    pending="${pending}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}"$'\n'
+    pending="${pending}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${expect:-${new}}${US}"$'\n'
   done <<< "${JOBS}"; :
   while [ -n "${pending}" ]; do
     rest="" now="$(date +%s)"
-    while IFS="${US}" read -r label kind value deadline oldpid seen; do
+    while IFS="${US}" read -r label kind value deadline oldpid expect seen; do
       [ -n "${label}" ] || continue
       if [ -n "${kind}" ]; then
         read_proof "${kind}" "${value}" "${repo}"
-        if [ "${#READ}" -ge 7 ] && [ "${new#"${READ}"}" != "${new}" ]; then
-          add_result "${label}" proven "${kind}" "${READ}" "proven ${new}"
+        [ "${new#"${READ}"}" != "${new}" ] && expect="${new}"
+        if [ "${#READ}" -ge 7 ] && [ "${expect#"${READ}"}" != "${expect}" ]; then
+          add_result "${label}" proven "${kind}" "${READ}" "proven ${expect}"
           echo "proven" > "${marks}/${label}@${new}" 2>/dev/null
           continue
         elif [ "${now}" -ge "${deadline}" ]; then
@@ -627,7 +656,7 @@ cmd_prove() {
           fi
         fi
       fi
-      rest="${rest}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${seen}"$'\n'
+      rest="${rest}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${expect}${US}${seen}"$'\n'
     done <<< "${pending}"; :
     pending="${rest}"
     [ -z "${pending}" ] || sleep "${poll}"
