@@ -852,6 +852,29 @@ run_jobs prove "$drain_repo" "$d2" "$dmarks" "$dmarks/../proof.json"
 assert_eq "com.example.queue: proven $d2
 1 job(s): 1 proven, 0 running (no commit proof), 0 draining, 0 not proven" "$JOBS_OUT" "drain direct, the drain ended: its proof is read"
 rm -f "$drain_repo/run/queue.commit"
+# A drain seen to close long after it started: its proof wait counts from
+# the close, so a job that writes its proof on its third read, inside
+# proof.seconds, is proven.
+late_repo="$(new_tmpdir)/repo"
+git init -q "$late_repo"
+mkdir -p "$late_repo/.pierless" "$late_repo/web"
+printf '{"jobs": [%s]}\n' '{"label": "com.example.queue", "paths": ["web"], "mode": "drain", "drain": {"signal": "USR2", "seconds": 600}, "proof": {"command": "n=$(cat ../reads 2>/dev/null || echo 0); echo $((n + 1)) > ../reads; [ $n -ge 2 ] && git rev-parse HEAD", "seconds": 5}}' > "$late_repo/.pierless/jobs.json"
+git -C "$late_repo" add .pierless
+git -C "$late_repo" -c user.email=t@example.com -c user.name=t commit -q -m "job file"
+l0="$(git -C "$late_repo" rev-parse HEAD)"
+echo one > "$late_repo/web/app.sh"
+git -C "$late_repo" add web
+git -C "$late_repo" -c user.email=t@example.com -c user.name=t commit -q -m change
+l1="$(git -C "$late_repo" rev-parse HEAD)"
+lmarks="$(new_tmpdir)/marks"
+run_jobs apply "$late_repo" "$l0" "$l1" "$lmarks"
+read -r c _ p n < "$lmarks/../drains/com.example.queue@drain"
+printf '%s %s %s %s\n' "$c" "$(( $(date +%s) - 100 ))" "$p" "$n" > "$lmarks/../drains/com.example.queue@drain"
+DRAIN_PID=7777 run_jobs apply "$late_repo" "$l0" "$l1" "$lmarks"
+assert_eq "com.example.queue: left: restarted for this commit already" "$JOBS_OUT" "drain direct, late proof: the drain closed"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$late_repo" "$l1" "$lmarks" "$lmarks/../proof.json"
+assert_eq "com.example.queue: proven $l1
+1 job(s): 1 proven, 0 running (no commit proof), 0 draining, 0 not proven" "$JOBS_OUT" "drain direct, late proof: proven within proof.seconds of the close, not failed"
 dfail="$(new_tmpdir)/marks"
 DRAIN_FAIL="kill" run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
 assert_exit 1 "$JOBS_EXIT" "drain direct, signal fails: exits 1"

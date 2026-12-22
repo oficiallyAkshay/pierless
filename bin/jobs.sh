@@ -392,10 +392,12 @@ drain_record() {
 # since. While that pid still runs and the proof file does not show the
 # newest commit, a later deploy sends no second signal: it notes its commit
 # and moves on, until the drain is older than SECONDS, when the job is
-# ended with kickstart -k. A job that is not running is started. With DUE
-# empty (no change under its paths) only the open record is checked: a
-# closed drain writes the marker for NEW, "restarted <epoch> <pid> <newest>",
-# so prove reads the job, and nothing is signalled.
+# ended with kickstart -k. A job that is not running is started. A drain
+# that closed or was forced writes the marker for NEW, "restarted <epoch>
+# <pid> <newest> <commit>", with the time it was seen to close, so prove
+# reads the job from then and blames a failure on the commit the drain was
+# for. With DUE empty (no change under its paths) only the open record is
+# checked and nothing is signalled.
 drain_job() {
   local label="$1" signal="SIG${2#SIG}" seconds="$3" kind="$4" value="$5" repo="$6" new="$7" marks="$8"
   local record pid shown="" commit started opid newest age err
@@ -415,7 +417,7 @@ drain_job() {
       err="$(launchctl kickstart -k "gui/${uid}/${label}" 2>&1)" \
         || { echo "${label}: failed: launchctl kickstart -k: ${err//$'\n'/ }"; return 1; }
       rm -f "${record}"
-      echo "restarted $(date +%s) ${opid}" > "${marks}/${label}@${new}"
+      echo "restarted $(date +%s) ${opid} ${new} ${commit}" > "${marks}/${label}@${new}"
       echo "${label}: drain: forced after ${age}s"
       return 0
     fi
@@ -423,12 +425,12 @@ drain_job() {
     # A commit noted during the drain is now read by prove.
     rm -f "${record}"
     if [ -z "${10}" ]; then
-      [ -s "${marks}/${label}@${new}" ] || echo "restarted $(date +%s) ${opid} ${newest}" > "${marks}/${label}@${new}"
+      [ -s "${marks}/${label}@${new}" ] || echo "restarted $(date +%s) ${opid} ${newest} ${commit}" > "${marks}/${label}@${new}"
       echo "${label}: drain: closed, its proof is read"
       return 0
     fi
     [ -f "${marks}/${label}@${new}" ] && [ ! -s "${marks}/${label}@${new}" ] \
-      && echo "restarted ${started} ${opid}" > "${marks}/${label}@${new}"
+      && echo "restarted $(date +%s) ${opid} ${newest} ${commit}" > "${marks}/${label}@${new}"
   fi
   if [ -e "${marks}/${label}@${new}" ]; then
     echo "${label}: left: restarted for this commit already"
@@ -586,15 +588,17 @@ add_result() {
 # all jobs share one wait, and it ends as soon as the last is read. A
 # drain-mode job with an open drain (its drain_record, and a marker for NEW)
 # is reported draining and not read; apply hands its proof to a later run
-# once the drain ends, with the commit it drained for as a fourth word of
-# the marker: a proof that shows that commit proves the job too. A proven
-# job's marker becomes "proven", so a later
+# once the drain ends, with the newest commit it drained for as a fourth
+# word of the marker (a proof that shows that commit proves the job too) and
+# the commit the drain opened for as a fifth: a line for such a job other
+# than NEW ends "; drained for <commit>", so the deploy blames that commit
+# for a failure. A proven job's marker becomes "proven", so a later
 # run for NEW does not read it again; a job not proven is read again on a
 # later run. Prints one line per job and a summary, writes them as JSON to
 # RESULT, and exits 1 when a job is not proven. Nothing to prove: no output.
 cmd_prove() {
   [ $# -eq 4 ] || { usage >&2; exit 64; }
-  local repo="$1" new="$2" marks="$3" result="$4" uid now pending="" rest word epoch oldpid expect deadline seen info pid
+  local repo="$1" new="$2" marks="$3" result="$4" uid now pending="" rest word epoch oldpid expect drained deadline seen info pid
   local label mode signal drain kind value proof off paths result_word read line
   local wait="${PIERLESS_PROOF_WAIT:-30}" settle="${PIERLESS_PROOF_SETTLE:-5}" poll="${PIERLESS_PROOF_POLL:-1}"
   local n=0 proven=0 running=0 draining=0 failed=0 json="" sep="" ok
@@ -608,26 +612,27 @@ cmd_prove() {
       continue
     fi
     [ -f "${marks}/${label}@${new}" ] || continue
-    expect=""
-    read -r word epoch oldpid expect < "${marks}/${label}@${new}" || :
+    expect="" drained=""
+    read -r word epoch oldpid expect drained < "${marks}/${label}@${new}" || :
+    [ "${drained}" = "${new}" ] && drained=""
     [ "${word}" = "restarted" ] || continue
     case "${epoch}" in *[!0-9]*|"") epoch="$(date +%s)" ;; esac
     deadline=$((epoch + ${proof:-${wait}}))
-    pending="${pending}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${expect:-${new}}${US}"$'\n'
+    pending="${pending}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${expect:-${new}}${US}${drained:+; drained for ${drained}}${US}"$'\n'
   done <<< "${JOBS}"; :
   while [ -n "${pending}" ]; do
     rest="" now="$(date +%s)"
-    while IFS="${US}" read -r label kind value deadline oldpid expect seen; do
+    while IFS="${US}" read -r label kind value deadline oldpid expect drained seen; do
       [ -n "${label}" ] || continue
       if [ -n "${kind}" ]; then
         read_proof "${kind}" "${value}" "${repo}"
         [ "${new#"${READ}"}" != "${new}" ] && expect="${new}"
         if [ "${#READ}" -ge 7 ] && [ "${expect#"${READ}"}" != "${expect}" ]; then
-          add_result "${label}" proven "${kind}" "${READ}" "proven ${expect}"
+          add_result "${label}" proven "${kind}" "${READ}" "proven ${expect}${drained}"
           echo "proven" > "${marks}/${label}@${new}" 2>/dev/null
           continue
         elif [ "${now}" -ge "${deadline}" ]; then
-          add_result "${label}" "not proven" "${kind}" "${READ}" "not proven: ${READ:-nothing}, expected ${new}"
+          add_result "${label}" "not proven" "${kind}" "${READ}" "not proven: ${READ:-nothing}, expected ${new}${drained}"
           continue
         fi
       else
@@ -637,7 +642,7 @@ cmd_prove() {
           if [ "${seen%%:*}" != "${pid}" ]; then
             seen="${pid}:${now}"
           elif [ $((now - ${seen#*:})) -ge "${settle}" ]; then
-            add_result "${label}" running none "pid ${pid}" "running (no commit proof)"
+            add_result "${label}" running none "pid ${pid}" "running (no commit proof)${drained}"
             echo "proven" > "${marks}/${label}@${new}" 2>/dev/null
             continue
           fi
@@ -651,12 +656,12 @@ cmd_prove() {
             else
               read="not running"
             fi
-            add_result "${label}" "not proven" none "${read}" "not proven: ${read}, expected a new process"
+            add_result "${label}" "not proven" none "${read}" "not proven: ${read}, expected a new process${drained}"
             continue
           fi
         fi
       fi
-      rest="${rest}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${expect}${US}${seen}"$'\n'
+      rest="${rest}${label}${US}${kind}${US}${value}${US}${deadline}${US}${oldpid}${US}${expect}${US}${drained}${US}${seen}"$'\n'
     done <<< "${pending}"; :
     pending="${rest}"
     [ -z "${pending}" ] || sleep "${poll}"
