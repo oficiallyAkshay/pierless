@@ -216,9 +216,21 @@ write_marker() {
 
 # deployed_clean SHA — a deploy of SHA finished with every hook passed and
 # every restarted job proven: SHA is the hook marker and the last good
-# commit, the one an undo goes back to.
+# commit, the one an undo goes back to (advance_good).
 deployed_clean() {
   write_marker "$1"
+  advance_good "$1"
+}
+
+# advance_good SHA — records SHA as the last good commit, unless a drain is
+# still open for SHA or an older commit of it (a record in the drains
+# folder, see bin/jobs.sh): that commit is not proven yet.
+advance_good() {
+  local rec commit
+  for rec in "${PIERLESS_STATE_DIR}/drains"/*@drain; do
+    [ -f "${rec}" ] && read -r commit _ < "${rec}" \
+      && git merge-base --is-ancestor "${commit}" "$1" 2>/dev/null && return 0
+  done
   write_marker "$1" "${GOOD_FILE}"
 }
 
@@ -404,11 +416,16 @@ check_jobs() {
 # waits for each restarted job to run HEAD, logs one "proof:" line per job
 # and a summary, and writes the same to RESULT (default
 # PIERLESS_STATE_DIR/proof.json); a job not proven fails the deploy too, and
-# NOT_PROVEN lists its label. PREFIX goes in front of each log line.
+# NOT_PROVEN lists its label and BLAMED the commit it failed for: HEAD, or
+# for a closed drain the commit the drain was for ("; drained for <commit>").
+# DRAINS_PROVEN lists the commits of the closed drains that were proven.
+# PREFIX goes in front of each log line.
 NOT_PROVEN=""
+BLAMED=""
+DRAINS_PROVEN=""
 apply_jobs() {
-  local out rc=0 line marks="${3:-${PIERLESS_STATE_DIR}/restarted}" result="${4:-${PIERLESS_STATE_DIR}/proof.json}" prefix="${5:-}"
-  NOT_PROVEN=""
+  local out rc=0 line marks="${3:-${PIERLESS_STATE_DIR}/restarted}" result="${4:-${PIERLESS_STATE_DIR}/proof.json}" prefix="${5:-}" blame
+  NOT_PROVEN="" BLAMED="" DRAINS_PROVEN=""
   out="$(bash "${PIERLESS_BIN}/jobs.sh" apply "${REPO}" "$1" "$2" "${marks}" 2>&1)" || rc=$?
   while IFS= read -r line; do
     [ -n "${line}" ] && log "${prefix}apply: ${line}"
@@ -418,7 +435,14 @@ apply_jobs() {
   out="$(bash "${PIERLESS_BIN}/jobs.sh" prove "${REPO}" "$2" "${marks}" "${result}" 2>&1)" || rc=$?
   while IFS= read -r line; do
     [ -n "${line}" ] && log "${prefix}proof: ${line}"
-    case "${line}" in *": not proven: "*) NOT_PROVEN="${NOT_PROVEN:+${NOT_PROVEN} }${line%%: not proven: *}" ;; esac
+    blame="$2"
+    case "${line}" in *"; drained for "*) blame="${line##*; drained for }" ;; esac
+    case "${line}" in
+      *": not proven: "*)
+        NOT_PROVEN="${NOT_PROVEN:+${NOT_PROVEN} }${line%%: not proven: *}"
+        BLAMED="${BLAMED:+${BLAMED} }${blame}" ;;
+      *"; drained for "*) DRAINS_PROVEN="${DRAINS_PROVEN:+${DRAINS_PROVEN} }${blame}" ;;
+    esac
   done <<< "${out}"; :
   [ "${rc}" -eq 0 ] || HOOK_FAILED=1
 }
@@ -444,27 +468,44 @@ revert_line() {
 }
 
 # undo BAD — runs after a proof step that left NOT_PROVEN set, when the job
-# file at BAD has "undo": true. Puts the checkout back on the last good
-# commit, runs the hooks and the apply and proof steps from BAD to it (their
+# file at BAD has "undo": true. First a closed drain proven on this run moves
+# the last good commit to the commit it drained for (advance_good). The
+# commit to undo, TO, is the newest of BLAMED: BAD, or only the commit an
+# older drain was for. Puts the checkout back on the last good commit,
+# runs the hooks and the apply and proof steps from BAD to it (their
 # markers in PIERLESS_STATE_DIR/undo-restarted, the result in
-# undo-proof.json), and holds it there (HELD_FILE: "BAD GOOD"). It refuses,
-# and changes nothing, with no last good commit, a last good commit that is
-# not an older commit of BAD, a checkout that is no longer on BAD of
-# origin/BRANCH, or edits in the checkout. Logs one UNDO block and sets
-# UNDO_EXIT, the run's last line; does nothing (UNDO_EXIT empty) when the
-# undo is off.
+# undo-proof.json), and, when TO is BAD, holds it there (HELD_FILE: "BAD
+# GOOD"). It refuses, and changes nothing, with no last good commit, a last
+# good commit that is not an older commit of each blamed one, a checkout
+# that is no longer on BAD of origin/BRANCH, or edits in the checkout. Logs
+# one UNDO block and sets UNDO_EXIT, the run's last line; does nothing
+# (UNDO_EXIT empty) when the undo is off.
 UNDO_EXIT=""
 undo() {
-  local bad="$1" good="" why="" failed="${NOT_PROVEN}" revert="" changed
+  local bad="$1" good="" why="" failed="${NOT_PROVEN}" blamed=() revert="" changed c to=""
+  for c in ${DRAINS_PROVEN}; do
+    [ -f "${GOOD_FILE}" ] && git merge-base --is-ancestor "$(tr -d '[:space:]' < "${GOOD_FILE}")" "${c}" 2>/dev/null \
+      && advance_good "${c}"
+  done
   [ -n "${failed}" ] || return 0
   bash "${PIERLESS_BIN}/jobs.sh" undo "${REPO}" "${bad}" 2>/dev/null || return 0
+  # TO is the newest blamed commit: BAD for a commit not on BAD's line, and
+  # for two blamed commits on lines of their own.
+  for c in ${BLAMED}; do
+    git merge-base --is-ancestor "${c}" "${bad}" 2>/dev/null || c="${bad}"
+    blamed[${#blamed[@]}]="${c}"
+  done
+  to="$(git merge-base --independent "${blamed[@]}")"
+  case "${to}" in *[[:space:]]*) to="${bad}" ;; esac
   [ -f "${GOOD_FILE}" ] && good="$(tr -d '[:space:]' < "${GOOD_FILE}" 2>/dev/null)"
-  if [ -z "${good}" ]; then
-    why="no last good commit is recorded for this checkout (its first deploy)"
-  elif [ "${good}" = "${bad}" ] || ! git merge-base --is-ancestor "${good}" "${bad}" 2>/dev/null; then
-    why="the last good commit ${good} is not an older commit of ${bad}"
-  else
-    revert="$(revert_line "${good}" "${bad}")"
+  [ -n "${good}" ] || why="no last good commit is recorded for this checkout (its first deploy)"
+  for c in "${blamed[@]}"; do
+    if [ -z "${why}" ] && { [ "${good}" = "${c}" ] || ! git merge-base --is-ancestor "${good}" "${c}" 2>/dev/null; }; then
+      why="the last good commit ${good} is not an older commit of ${c}"
+    fi
+  done
+  if [ -z "${why}" ]; then
+    revert="$(revert_line "${good}" "${to}")"
     if [ "$(git symbolic-ref --short -q HEAD)" != "${BRANCH}" ] || [ "$(git rev-parse HEAD)" != "${bad}" ] \
        || [ "$(git rev-parse "origin/${BRANCH}")" != "${bad}" ]; then
       why="the checkout has diverged: it is no longer on ${bad} of origin/${BRANCH}"
@@ -472,17 +513,21 @@ undo() {
       why="the checkout has uncommitted edits that Pierless did not stash"
     fi
   fi
-  log "UNDO: ${bad} failed its proof; not proven: ${failed}"
+  if [ "${to}" = "${bad}" ]; then
+    log "UNDO: ${bad} failed its proof; not proven: ${failed}"
+  else
+    log "UNDO: ${to} failed its proof, when its drain closed on ${bad}; not proven: ${failed}"
+  fi
   if [ -z "${why}" ] && ! git reset --hard --quiet "${good}" >> "${LOG}" 2>&1; then
     why="git reset to ${good} failed"
   fi
   if [ -n "${why}" ]; then
     log "UNDO: no undo, ${why}; the checkout stays on ${bad}"
     [ -n "${revert}" ] && log "UNDO: revert it in the repository: ${revert}"
-    UNDO_EXIT="EXIT 2: jobs not proven on ${bad} (${failed}), and no undo: ${why}"
+    UNDO_EXIT="EXIT 2: jobs not proven on ${to} (${failed}), and no undo: ${why}"
     return 0
   fi
-  write_marker "${bad} ${good}" "${HELD_FILE}"
+  [ "${to}" = "${bad}" ] && write_marker "${bad} ${good}" "${HELD_FILE}"
   HOOK_FAILED=0
   changed=$(git diff --name-only "${bad}" "${good}" 2>>"${LOG}")
   run_install_hooks "${bad}" "${changed}"
@@ -493,13 +538,13 @@ undo() {
   if [ "${HOOK_FAILED}" -eq 0 ]; then
     write_marker "${good}"
     log "UNDO: the checkout is on ${good}, the last good commit; its hooks passed and its jobs are proven"
-    log "UNDO: held: a later deploy of ${bad} does nothing; a newer commit deploys as usual"
+    [ "${to}" = "${bad}" ] && log "UNDO: held: a later deploy of ${bad} does nothing; a newer commit deploys as usual"
     log "UNDO: revert it in the repository: ${revert}"
-    UNDO_EXIT="EXIT 2: ${bad} undone (not proven: ${failed}); the checkout is on ${good}; revert it: ${revert}"
+    UNDO_EXIT="EXIT 2: ${to} undone (not proven: ${failed}); the checkout is on ${good}; revert it: ${revert}"
   else
     log "UNDO: FAILED, the undo is not proven either on ${good}: ${NOT_PROVEN:-a hook or restart failed}; nothing more is changed"
     log "UNDO: revert it in the repository: ${revert}"
-    UNDO_EXIT="EXIT 2: ${bad} not proven (${failed}), and the undo to ${good} not proven either (${NOT_PROVEN:-a hook or restart failed}); revert it: ${revert}"
+    UNDO_EXIT="EXIT 2: ${to} not proven (${failed}), and the undo to ${good} not proven either (${NOT_PROVEN:-a hook or restart failed}); revert it: ${revert}"
   fi
   HOOK_FAILED=1
 }

@@ -3,7 +3,8 @@
 # fixture repository with a fake launchctl. Three jobs (one plain, one
 # drain, one off); a commit that changes two of them is restarted, signalled
 # and proven; a second commit whose job never proves, and that changes the
-# draining job too, is undone to the first with no second signal.
+# draining job too, is undone with no second signal, to the commit before
+# the first, since the first's drain is still open.
 # Each of the five parts (the job file, the restart, the drain, the proof
 # and the undo) has an assertion here that fails without it.
 #
@@ -74,10 +75,10 @@ assert_eq "$FIRST" "$(cat "$STATE/last-good-sha")" "job file: the first deploy i
   git commit -q -am "change web and queue"
   git push -q origin main
 )
-GOOD="$(git -C "$DEV" rev-parse HEAD)"
+BOTH="$(git -C "$DEV" rev-parse HEAD)"
 deploy
 assert_exit 0 "$DEPLOY_EXIT" "change: the deploy exits 0"
-assert_eq "$GOOD" "$(host_head)" "change: the checkout is on the new commit"
+assert_eq "$BOTH" "$(host_head)" "change: the checkout is on the new commit"
 assert_contains "$DEPLOY_LOG" "apply: com.example.web: restarted" "restart: the plain job is restarted"
 assert_eq "1" "$(calls "kickstart -k gui/[0-9]*/com.example.web$")" "restart: once, with kickstart -k"
 assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: signalled (SIGUSR2)" "drain: the drain job gets its signal"
@@ -85,11 +86,11 @@ assert_eq "1" "$(calls "kill SIGUSR2 gui/[0-9]*/com.example.queue$")" "drain: th
 assert_eq "0" "$(calls "kickstart.*com.example.queue")" "drain: the drain job is not ended"
 assert_contains "$DEPLOY_LOG" "apply: com.example.report: left: off in the file" "off: the job marked off is left alone"
 assert_eq "0" "$(calls "com.example.report")" "off: launchctl is never called for it"
-assert_contains "$DEPLOY_LOG" "proof: com.example.web: proven $GOOD" "proof: the plain job is proven on the new commit"
+assert_contains "$DEPLOY_LOG" "proof: com.example.web: proven $BOTH" "proof: the plain job is proven on the new commit"
 assert_contains "$DEPLOY_LOG" "proof: com.example.queue: draining" "proof: the drain job is reported draining"
 assert_contains "$DEPLOY_LOG" "proof: 2 job(s): 1 proven, 0 running (no commit proof), 1 draining, 0 not proven" "proof: the summary line"
 assert_contains "$(cat "$STATE/proof.json" 2>/dev/null)" "\"ok\": true" "proof: proof.json says ok"
-assert_eq "$GOOD" "$(cat "$STATE/last-good-sha")" "proof: the proven commit is the new last good commit"
+assert_eq "$FIRST" "$(cat "$STATE/last-good-sha")" "proof: the last good commit does not move while the drain job drains"
 
 # --- a commit whose job never proves is undone ------------------------------
 : > "$LAUNCHCTL_CALLS_LOG"
@@ -105,13 +106,13 @@ BAD="$(git -C "$DEV" rev-parse HEAD)"
 deploy
 assert_exit 2 "$DEPLOY_EXIT" "undo: the deploy step fails"
 assert_contains "$DEPLOY_LOG" "proof: com.example.web: not proven: nothing, expected $BAD" "proof: the broken job is not proven"
-assert_eq "$GOOD" "$(host_head)" "undo: the checkout is back on the last good commit"
+assert_eq "$FIRST" "$(host_head)" "undo: the checkout is back on the last good commit"
 assert_eq "2" "$(calls "kickstart -k gui/[0-9]*/com.example.web$")" "undo: web is restarted for the failed commit, then for the last good one"
-assert_contains "$DEPLOY_LOG" "undo proof: com.example.web: proven $GOOD" "undo: web is proven on the last good commit"
+assert_contains "$DEPLOY_LOG" "undo proof: com.example.web: proven $FIRST" "undo: web is proven on the last good commit"
 assert_eq "0" "$(calls "kill SIGUSR2 gui/[0-9]*/com.example.queue$")" "undo: the open drain gets no second signal"
 assert_eq "0" "$(calls "kickstart.*com.example.queue")" "undo: the open drain is not ended"
 assert_eq "1" "$(find "$STATE" -name 'com.example.queue@drain' | wc -l | tr -d ' ')" "undo: one drain record for the drain job"
-assert_eq "$BAD $GOOD" "$(cat "$STATE/held" 2>/dev/null)" "undo: the failed commit is held"
-assert_contains "$DEPLOY_LOG" "EXIT 2: $BAD undone (not proven: com.example.web); the checkout is on $GOOD; revert it: git revert --no-edit $GOOD..$BAD" "undo: the last line names the commits and the revert"
+assert_eq "$BAD $FIRST" "$(cat "$STATE/held" 2>/dev/null)" "undo: the failed commit is held"
+assert_contains "$DEPLOY_LOG" "EXIT 2: $BAD undone (not proven: com.example.web); the checkout is on $FIRST; revert it: git revert --no-edit $FIRST..$BAD" "undo: the last line names the commits and the revert"
 
 test_summary_and_exit
