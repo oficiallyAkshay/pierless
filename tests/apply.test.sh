@@ -2,7 +2,8 @@
 # tests/apply.test.sh — the apply step end to end: bin/deploy.sh against a
 # fixture repository with a fake launchctl. Three jobs (one plain, one
 # drain, one off); a commit that changes two of them is restarted, signalled
-# and proven; a second commit whose job never proves is undone to the first.
+# and proven; a second commit whose job never proves, and that changes the
+# draining job too, is undone to the first with no second signal.
 # Each of the five parts (the job file, the restart, the drain, the proof
 # and the undo) has an assertion here that fails without it.
 #
@@ -95,8 +96,9 @@ assert_eq "$GOOD" "$(cat "$STATE/last-good-sha")" "proof: the proven commit is t
 (
   cd "$DEV" || exit 1
   echo broken > web/broken
-  git add web/broken
-  git commit -q -m "break web"
+  echo three >> queue/worker.sh
+  git add web/broken queue/worker.sh
+  git commit -q -m "break web, change queue"
   git push -q origin main
 )
 BAD="$(git -C "$DEV" rev-parse HEAD)"
@@ -106,7 +108,9 @@ assert_contains "$DEPLOY_LOG" "proof: com.example.web: not proven: nothing, expe
 assert_eq "$GOOD" "$(host_head)" "undo: the checkout is back on the last good commit"
 assert_eq "2" "$(calls "kickstart -k gui/[0-9]*/com.example.web$")" "undo: web is restarted for the failed commit, then for the last good one"
 assert_contains "$DEPLOY_LOG" "undo proof: com.example.web: proven $GOOD" "undo: web is proven on the last good commit"
-assert_eq "0" "$(calls "com.example.queue")" "undo: the drain job, whose code did not change, is left alone"
+assert_eq "0" "$(calls "kill SIGUSR2 gui/[0-9]*/com.example.queue$")" "undo: the open drain gets no second signal"
+assert_eq "0" "$(calls "kickstart.*com.example.queue")" "undo: the open drain is not ended"
+assert_eq "1" "$(find "$STATE" -name 'com.example.queue@drain' | wc -l | tr -d ' ')" "undo: one drain record for the drain job"
 assert_eq "$BAD $GOOD" "$(cat "$STATE/held" 2>/dev/null)" "undo: the failed commit is held"
 assert_contains "$DEPLOY_LOG" "EXIT 2: $BAD undone (not proven: com.example.web); the checkout is on $GOOD; revert it: git revert --no-edit $GOOD..$BAD" "undo: the last line names the commits and the revert"
 
