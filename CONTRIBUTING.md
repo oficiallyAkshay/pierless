@@ -20,7 +20,7 @@ Every check runs in parallel on each PR; a typical run finishes in under two min
 
 | Check | Runs on | Blocks merge |
 | --- | --- | --- |
-| checks: the pre-commit hooks (shellcheck at `--severity=error`, markdown lint, zizmor over every workflow file), then pinact verifies every `uses:` is pinned, then gitleaks over the whole history and actionlint over every workflow file | Linux | yes |
+| checks: the pre-commit hooks (shellcheck at `--severity=error`, markdown lint, zizmor over every workflow file), then pinact verifies every `uses:` is pinned, then gitleaks over the whole history, Spillproof over the commits the change adds (the general leak rules only) and actionlint over every workflow file | Linux | yes |
 | tests: gate, deploy script, installer dry-run, workflow shape; it also renders the launchd definition and lints it | macOS | yes |
 | coverage: the Linux run of the same suite under bash line tracing (a failing test fails it), total lines at 100 percent, changed lines at or above 90 percent on a pull request, badge published on main | Linux | yes |
 | readme: readmerlin over the README and every docs page; it runs the count-source commands in `readmerlin.json` too, so a stale badge fails the same way a broken link does | Linux | yes |

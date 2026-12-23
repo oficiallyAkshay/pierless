@@ -89,4 +89,21 @@ else
   pass "workflow: the coverage job runs on every event"
 fi
 
+# Spillproof screens the new commits of every pull request inside the
+# `checks` job: one step there, pinned to a full commit id, and no job,
+# workflow or schedule of its own for a leak scan.
+checks_block="$(job_block checks)"
+spill_uses="$(grep -E '^[[:space:]]+uses: oficiallyAkshay/spillproof@' <<<"$checks_block" || true)"
+if grep -qE '@[0-9a-f]{40}( |$)' <<<"$spill_uses"; then
+  pass "workflow: the checks job runs Spillproof, pinned to a full commit id"
+else
+  fail "workflow: the checks job runs Spillproof, pinned to a full commit id (found [$spill_uses])"
+fi
+assert_eq "1" "$(grep -c 'oficiallyAkshay/spillproof@' "$CI_FILE")" "workflow: Spillproof appears once in ci.yml"
+if grep -rlq 'spillproof' "$REPO_ROOT/.github/workflows" --exclude=ci.yml; then
+  fail "workflow: no other workflow runs a leak scan of its own"
+else
+  pass "workflow: no other workflow runs a leak scan of its own"
+fi
+
 test_summary_and_exit
