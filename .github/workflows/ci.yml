@@ -2,7 +2,8 @@
 # CONTRIBUTING.md's "What CI runs" table. `checks` runs the pre-commit
 # hooks a contributor's commit runs, from the same .pre-commit-config.yaml
 # (shellcheck, markdown lint, zizmor), then verifies every `uses:` is
-# pinned, then gitleaks over the whole history, then actionlint. `tests`
+# pinned, then gitleaks over the whole history, then Spillproof over the
+# new commits, then actionlint. `tests`
 # runs the suite on macOS and lints the rendered launchd plist.
 # `coverage` is the Linux run of the same suite, traced, and pushes the
 # badge on a merge to main. `readme` runs readmerlin over the README and
@@ -83,6 +84,11 @@ jobs:
           chmod +x gitleaks
       - name: No secret anywhere in the history
         run: ./gitleaks git --no-banner --redact .
+      # Spillproof screens only the commits this pull request or push adds,
+      # by its general rules, with no private list, hash or secret. It runs
+      # here, in the job the gate already needs, so it adds no job.
+      - name: Spillproof screens the new commits
+        uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
       - name: Download pinned actionlint
         run: |
           set -euo pipefail
