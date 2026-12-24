@@ -26,11 +26,11 @@ jobs:
     steps:
       - uses: oficiallyAkshay/pierless@15a1ef1718d60f12d5fe7cef8bb51f905eed45b9 # v1.0.11
         with:
-          repo: /Users/you/myapp                   # path to the live checkout on this Mac; replace with your own absolute path
+          repo: <path>/myapp                   # path to the live checkout on this Mac; replace with your own absolute path
           install: ""                              # "" = npm install where package(-lock).json changed; "none" disables
           services_dir: scripts/launchd            # repo-relative folder of launchd plists; "" skips
           kick: ""                                 # space-separated labels to kickstart after a pull; put your own launchd labels here
           prune_worktrees: "true"                  # delete worktrees whose PR merged
           self_label: pierless.runner              # the runner's own plist label; never reloaded from here
-          on_failure: /Users/you/myapp/bin/on-failure-slack.sh  # runs once per failing deploy; "" disables. Copy an examples/on-failure-*.sh in; replace with its absolute path
-          on_recovery: /Users/you/myapp/bin/on-failure-slack.sh # same script — PIERLESS_EXIT_CODE=0 tells it this is the recovery call; replace with its absolute path
+          on_failure: <path>/myapp/bin/on-failure-slack.sh  # runs once per failing deploy; "" disables. Copy an examples/on-failure-*.sh in; replace with its absolute path
+          on_recovery: <path>/myapp/bin/on-failure-slack.sh # same script — PIERLESS_EXIT_CODE=0 tells it this is the recovery call; replace with its absolute path
