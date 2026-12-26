@@ -16,10 +16,10 @@ rendered="$dir/rendered.plist"
 
 sed \
   -e "s|@@LABEL@@|pierless.runner|g" \
-  -e "s|@@RUNNER_DIR@@|/Users/tester/.pierless/runner|g" \
-  -e "s|@@LOG@@|/Users/tester/.pierless/runner/runner.log|g" \
+  -e "s|@@RUNNER_DIR@@|$dir/runner|g" \
+  -e "s|@@LOG@@|$dir/runner/runner.log|g" \
   -e "s|@@PATH@@|/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin|g" \
-  -e "s|@@HOME@@|/Users/tester|g" \
+  -e "s|@@HOME@@|$dir/home|g" \
   "$TEMPLATE" > "$rendered"
 
 content="$(cat "$rendered")"

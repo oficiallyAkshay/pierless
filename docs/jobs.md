@@ -6,6 +6,32 @@ The file is `.pierless/jobs.json` in your repository. Pierless reads it from the
 
 Pierless checks the file on every deploy, and after the pull and its hooks it restarts the jobs in `restart` mode whose code changed and sends the jobs in `drain` mode their signal. Then it waits for each restarted job to prove that it runs the new commit. `pierless plan` shows what a deploy would do to each job.
 
+## Start in five minutes
+
+You need a repository that Pierless already deploys, and one or more launchd jobs that run code from its checkout. The names below are made up: put your own labels and folders in their place. A test (`tests/jobs.test.sh`, "quick start") runs these steps.
+
+1. **Write the file.** Add `.pierless/jobs.json` with one entry for each job:
+
+   ```text
+   {
+     "undo": true,
+     "jobs": [
+       {"label": "com.example.app", "paths": ["app"], "mode": "restart",
+        "proof": {"file": "run/app.commit", "seconds": 30}},
+       {"label": "com.example.worker", "paths": ["worker"], "mode": "drain",
+        "drain": {"signal": "TERM", "seconds": 600}}
+     ]
+   }
+   ```
+
+2. **Pick a mode for each job.** `restart` ends the job and starts it again at once: use it for a server or a loop that can stop at any time. `drain` sends a signal and lets the job finish its work first: use it for a worker in a long task, and give that job `KeepAlive` in its plist. See [Restarts](#restarts) and [Drain](#drain).
+
+3. **Let each job prove its commit.** When the job starts, it writes the commit it runs, for example `git rev-parse HEAD > run/app.commit`. Add `run/` to `.gitignore`. A job with no `proof` is only checked to be running again. See [Proof](#proof).
+
+4. **Check the file and see the plan.** In your checkout, run `<pierless>/bin/jobs.sh check .`, where `<pierless>` is your clone of Pierless. It prints one line for each job, or the reason it refuses the file. Then commit the file and run `PIERLESS_REPO=. <pierless>/bin/pierless plan HEAD~1 HEAD` for a dry run. It prints what a deploy between the two commits would do to each job and changes nothing. See [Plan](#plan).
+
+5. **Merge.** The first deploy with the file restarts nothing. From the next merge on, each job whose `paths` changed is restarted or drained, and each restarted job must prove the new commit. With `"undo": true`, a job that does not prove it puts the checkout back on the last good commit, and the log names the `git revert` to run. The undo has limits: read [Undo](#undo) and its [Limits](#limits) before you turn it on.
+
 ## Fields
 
 Each entry of `jobs` is one launchd job:
@@ -91,7 +117,7 @@ A failed restart fails the deploy step with exit 2, like a failed hook.
 
 Some jobs must not be ended in the middle of their work: a worker that holds a half-written branch, or a queue consumer in a long task. Give such a job `mode: drain`. A due drain job is not ended. Pierless sends it the signal in `drain.signal` with `launchctl kill`, and the job finishes its current work and exits. launchd then starts it again on the new code, so give the job `KeepAlive` in its plist.
 
-Pierless records each drain in the `restarted` folder of its state folder, next to the restart markers and outside every checkout: the job, the commit, the time it started, and the process it signalled. The record goes when the job reports the new commit: a new process runs under the label, or the proof file shows the newest commit.
+Pierless keeps one drain record for each job in the `drains` folder of its state folder, outside every checkout: the job, the commit, the time it started, and the process it signalled. The deploy and its undo share that record. Every deploy checks an open drain, also a deploy that changes only other jobs. The record goes when the job reports the new commit: a new process runs under the label, or the proof file shows the newest commit. That deploy then reads the job's proof.
 
 While a drain is open, a later deploy sends no second signal and does not end the job. It records that the job will come up on the newer commit and moves on. So merges that arrive faster than the job drains never end the drain by force.
 
@@ -185,7 +211,7 @@ Its entry in the job file, with `run/` in `.gitignore`:
 
 A job with no `proof` is checked the plain way: launchd must report it running, under a process id other than the one before the restart, and the job must keep that process id for a short settle time (5 seconds). It waits up to 30 seconds. This proof is weaker, so its line says so.
 
-A `drain` job with an open drain is not read and does not fail the deploy: its line says `draining`. Its proof is read when the drain ends, on a later deploy: the deploy that sees the new process, or the one that ends the drain by force.
+A `drain` job with an open drain is not read and does not fail the deploy: its line says `draining`. Its proof is read when the drain ends, on a later deploy, whichever jobs that deploy changes: the deploy that sees the new process, or the one that ends the drain by force. A job that reports the commit it drained for, or the deploy's commit, is proven. The proof wait counts from the deploy that saw the drain close, so a job that comes back late is not failed early. A job not proven fails the deploy and leads to the undo, but it is blamed on the commit the drain was for, not on the deploy's commit: its line ends `; drained for <commit>`.
 
 Each deploy logs one line for each restarted job, then one summary line:
 
@@ -213,7 +239,7 @@ A job that does not come back on the new commit leaves the Mac with new code on 
 
 The undo is off when the field is missing or `false`: a job that is not proven then only fails the deploy, and the checkout stays on the new commit.
 
-The last good commit is the commit of the last deploy whose hooks passed and whose restarted jobs were all proven (with no job file, the last deploy that succeeded). Pierless records it in `last-good-sha` in the state folder (`~/.pierless` by default), outside every checkout.
+The last good commit is the commit of the last deploy whose hooks passed and whose restarted jobs were all proven (with no job file, the last deploy that succeeded). It does not move past a commit while a drain for that commit is open: when the drain closes and its job is proven, it moves to that commit, or to the deploy's commit when that deploy is clean too. Pierless records it in `last-good-sha` in the state folder (`~/.pierless` by default), outside every checkout.
 
 When the proof step reports a job `not proven`, Pierless:
 
@@ -221,6 +247,14 @@ When the proof step reports a job `not proven`, Pierless:
 2. Runs the hooks for that commit, as a normal deploy does.
 3. Restarts the jobs whose code changed, and proves them on the last good commit. Their lines start with `undo proof:`, and the result is in `undo-proof.json`.
 4. Holds the checkout there. A later deploy of the same failed commit does nothing and logs `HELD:` with the reason. A newer commit on the branch clears the hold and deploys as usual. The hold is the file `held` in the state folder.
+
+A drain job not proven when its drain closes blames the commit the drain was for, which can be older than the deploy's commit. Then the block names that commit, the revert line ends at it, and the deploy's commit is not held, since it did not fail:
+
+```text
+UNDO: 5d4e3f2a failed its proof, when its drain closed on 3f1c2a9e; not proven: com.example.queue
+UNDO: the checkout is on 9a8b7c6d, the last good commit; its hooks passed and its jobs are proven
+UNDO: revert it in the repository: git revert --no-edit 9a8b7c6d..5d4e3f2a
+```
 
 The deploy step still fails with exit 2, so the workflow run is red. The log holds one block, and its last line, which the action passes to `on_failure` as `PIERLESS_REASON`, holds all of it:
 
@@ -239,7 +273,7 @@ The log gives full commits; they are cut short here. Run the `git revert` line i
 Pierless never moves the checkout forward or to another branch: the last good commit must be an older commit of the failed one. In each case below there is no undo. The block says why (`UNDO: no undo, <reason>`), the checkout stays on the failed commit, and the step fails:
 
 - No last good commit is recorded: the first deploy of the checkout.
-- The last good commit is not an older commit of the failed one.
+- The last good commit is not an older commit of each failed one.
 - The checkout has uncommitted edits that Pierless did not just stash. Edits it parked before the pull stay in the stash and do not stop the undo.
 - The checkout has diverged: it is no longer on the failed commit of `origin/<branch>`, for example because a hook made a commit.
 

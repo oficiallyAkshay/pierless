@@ -276,6 +276,30 @@ git -C "$whole_repo" commit -q -am two
 run_jobs plan "$whole_repo" HEAD~1 HEAD
 assert_eq "com.example.all: restart" "$JOBS_OUT" "plan: a job whose path is . restarts on any change"
 
+# --- quick start: the guide's five-minute steps work as written ------------
+# Step 1's file passes the check, and step 4's plan, through bin/pierless
+# with PIERLESS_REPO, restarts the job and drains the worker on a change.
+quick_repo="$(new_tmpdir)/repo"
+git init -q "$quick_repo"
+git -C "$quick_repo" config user.email "t@example.com"
+git -C "$quick_repo" config user.name "t"
+mkdir -p "$quick_repo/.pierless" "$quick_repo/app" "$quick_repo/worker"
+awk '/^## Start in five minutes/ { s = 1 } s && /^   ```text$/ { on = 1; next } on && /^   ```$/ { exit } on { sub(/^   /, ""); print }' "$GUIDE" > "$quick_repo/.pierless/jobs.json"
+echo one > "$quick_repo/app/main.sh"
+echo one > "$quick_repo/worker/main.sh"
+git -C "$quick_repo" add .pierless app worker
+git -C "$quick_repo" commit -q -m one
+run_jobs check "$quick_repo"
+assert_exit 0 "$JOBS_EXIT" "quick start: the step 1 file passes the check"
+assert_contains "$JOBS_OUT" "com.example.worker${T}mode=drain${T}signal=TERM" "quick start: the worker is a drain job"
+assert_eq "true" "$(bash "$JOBS_SCRIPT" undo "$quick_repo" HEAD && echo true)" "quick start: the step 1 file turns the undo on"
+echo two >> "$quick_repo/app/main.sh"
+echo two >> "$quick_repo/worker/main.sh"
+git -C "$quick_repo" commit -q -am two
+quick_plan="$(cd "$quick_repo" && PIERLESS_REPO=. bash "$REPO_ROOT/bin/pierless" plan HEAD~1 HEAD)"
+assert_eq "com.example.app: restart
+com.example.worker: drain (TERM, up to 600s)" "$quick_plan" "quick start: the step 4 plan restarts the app and drains the worker"
+
 run_jobs plan "$plan_repo" "$plan_new" "$plan_old~1"
 assert_exit 64 "$JOBS_EXIT" "plan: a commit that is not there exits 64"
 assert_contains "$JOBS_ERR" "is not a commit" "plan: names the missing commit"
@@ -618,7 +642,8 @@ assert_contains "$JOBS_OUT" "com.example.plain: not proven: not running, expecte
 # A job in an open drain is reported draining and does not fail the step.
 marks="$(fresh_marks com.example.web)"
 echo "$prove_new" > "$prove_repo/run/web.commit"
-# The drain record apply writes, and the marker it notes for the commit.
+# A drain record an older Pierless wrote in the marker folder (it is moved
+# to the drains folder and still counts), and the marker noted for the commit.
 echo "$prove_new $(date +%s) 4242 $prove_new" > "$marks/com.example.queue@drain"
 : > "$marks/com.example.queue@$prove_new"
 PIERLESS_PROOF_POLL=0.1 run_jobs prove "$prove_repo" "$prove_new" "$marks" "$marks/../draining.json"
@@ -627,6 +652,7 @@ assert_eq "com.example.web: proven $prove_new
 com.example.queue: draining
 2 job(s): 1 proven, 0 running (no commit proof), 1 draining, 0 not proven" "$JOBS_OUT" "prove, draining: its line says draining"
 draining_result="$marks/../draining.json"
+assert_eq "moved" "$([ -f "$marks/../drains/com.example.queue@drain" ] && [ ! -e "$marks/com.example.queue@drain" ] && echo moved)" "prove, draining: an older record is moved to the drains folder"
 assert_empty "$(git -C "$prove_repo" status --porcelain)" "prove: the checkout stays clean"
 
 # The guide's made-up job: its start script writes the commit, and its
@@ -691,7 +717,7 @@ signals() {
 }
 
 apply_fixture "$DRAIN_JOB"
-drain_record="$APPLY_STATE/restarted/com.example.queue@drain"
+drain_record="$APPLY_STATE/drains/com.example.queue@drain"
 : > "$LAUNCHCTL_CALLS_LOG"
 dev_change web/app.sh
 run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none
@@ -758,7 +784,37 @@ assert_eq "1" "$(grep -c "^launchctl kickstart gui/[0-9]*/com.example.queue\$" "
 assert_eq "0" "$(signals com.example.queue)" "drain, not running: no signal"
 assert_eq "0" "$(kicks com.example.queue)" "drain, not running: no kickstart -k"
 assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: started, it was not running" "drain, not running: the line says started"
-assert_eq "1" "$([ -e "$APPLY_STATE/restarted/com.example.queue@drain" ] && echo 0 || echo 1)" "drain, not running: no drain record"
+assert_eq "0" "$(find "$APPLY_STATE" -name 'com.example.queue@drain' | wc -l | tr -d ' ')" "drain, not running: no drain record"
+
+# A drain closes on a deploy that touches only another job: the job came
+# back under a new pid, so its record goes and its proof is read, as for a
+# restart. The proof file sits outside the checkout, so no deploy parks it.
+queue_commit="$(new_tmpdir)/queue.commit"
+apply_fixture '{"label": "com.example.web", "paths": ["web"], "mode": "restart", "proof": {"command": "git rev-parse HEAD", "seconds": 1}}' \
+  "{\"label\": \"com.example.queue\", \"paths\": [\"cron\"], \"mode\": \"drain\", \"drain\": {\"signal\": \"USR2\", \"seconds\": 600}, \"proof\": {\"file\": \"$queue_commit\", \"seconds\": 1}}"
+dev_change cron/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none PIERLESS_PROOF_POLL=0.1 DRAIN_PID=111
+queue_sha="$(git -C "$HOST" rev-parse HEAD)"
+assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: signalled (SIGUSR2)" "drain closed by another job: the drain opens"
+# The job finishes, exits, and launchd starts it on the drained commit.
+echo "$queue_sha" > "$queue_commit"
+: > "$LAUNCHCTL_CALLS_LOG"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none PIERLESS_PROOF_POLL=0.1 DRAIN_PID=222
+assert_exit 0 "$DEPLOY_EXIT" "drain closed by another job: exits 0"
+assert_contains "$DEPLOY_LOG" "apply: com.example.queue: drain: closed, its proof is read" "drain closed by another job: the line says closed"
+assert_contains "$DEPLOY_LOG" "proof: com.example.queue: proven $queue_sha" "drain closed by another job: the proof shows the drained commit"
+assert_contains "$(cat "$APPLY_STATE/proof.json" 2>/dev/null)" '{"label": "com.example.queue", "result": "proven"' "drain closed by another job: proof.json lists the drain job"
+assert_eq "0" "$(find "$APPLY_STATE" -name 'com.example.queue@drain' | wc -l | tr -d ' ')" "drain closed by another job: the record is removed"
+assert_eq "0" "$(signals com.example.queue)" "drain closed by another job: no signal"
+# A drain job that comes back without its proof fails the deploy.
+dev_change cron/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none PIERLESS_PROOF_POLL=0.1 DRAIN_PID=222
+rm -f "$queue_commit"
+dev_change web/app.sh
+run_deploy env PIERLESS_STATE_DIR="$APPLY_STATE" PIERLESS_INSTALL=none PIERLESS_PROOF_POLL=0.1 DRAIN_PID=333
+assert_exit 2 "$DEPLOY_EXIT" "drain closed by another job, no proof: the deploy fails"
+assert_contains "$DEPLOY_LOG" "proof: com.example.queue: not proven: nothing, expected " "drain closed by another job, no proof: the proof line"
 
 # apply read directly: the proof file closes a drain, and each failed
 # launchctl call fails the step and keeps no marker.
@@ -786,16 +842,39 @@ assert_eq "com.example.queue: drain: signalled (SIGUSR2)" "$JOBS_OUT" "drain dir
 run_jobs prove "$drain_repo" "$d2" "$dmarks" "$dmarks/../proof.json"
 assert_exit 0 "$JOBS_EXIT" "drain direct, open drain: prove exits 0"
 assert_contains "$JOBS_OUT" "com.example.queue: draining" "drain direct, open drain: prove says draining"
-assert_contains "$(cat "$dmarks/com.example.queue@drain")" "$d2 " "drain direct, proof shows the commit: the new record names the newer commit"
+assert_contains "$(cat "$dmarks/../drains/com.example.queue@drain")" "$d2 " "drain direct, proof shows the commit: the new record names the newer commit"
 rm -f "$drain_repo/run/queue.commit"
 DRAIN_PID=7777 run_jobs apply "$drain_repo" "$d1" "$d2" "$dmarks"
 assert_eq "com.example.queue: left: restarted for this commit already" "$JOBS_OUT" "drain direct, run again after the job came back: no second signal for the commit"
-assert_eq "1" "$([ -e "$dmarks/com.example.queue@drain" ] && echo 0 || echo 1)" "drain direct, the job came back: the record is removed"
+assert_eq "1" "$([ -e "$dmarks/../drains/com.example.queue@drain" ] && echo 0 || echo 1)" "drain direct, the job came back: the record is removed"
 echo "$d2" > "$drain_repo/run/queue.commit"
 run_jobs prove "$drain_repo" "$d2" "$dmarks" "$dmarks/../proof.json"
 assert_eq "com.example.queue: proven $d2
 1 job(s): 1 proven, 0 running (no commit proof), 0 draining, 0 not proven" "$JOBS_OUT" "drain direct, the drain ended: its proof is read"
 rm -f "$drain_repo/run/queue.commit"
+# A drain seen to close long after it started: its proof wait counts from
+# the close, so a job that writes its proof on its third read, inside
+# proof.seconds, is proven.
+late_repo="$(new_tmpdir)/repo"
+git init -q "$late_repo"
+mkdir -p "$late_repo/.pierless" "$late_repo/web"
+printf '{"jobs": [%s]}\n' '{"label": "com.example.queue", "paths": ["web"], "mode": "drain", "drain": {"signal": "USR2", "seconds": 600}, "proof": {"command": "n=$(cat ../reads 2>/dev/null || echo 0); echo $((n + 1)) > ../reads; [ $n -ge 2 ] && git rev-parse HEAD", "seconds": 5}}' > "$late_repo/.pierless/jobs.json"
+git -C "$late_repo" add .pierless
+git -C "$late_repo" -c user.email=t@example.com -c user.name=t commit -q -m "job file"
+l0="$(git -C "$late_repo" rev-parse HEAD)"
+echo one > "$late_repo/web/app.sh"
+git -C "$late_repo" add web
+git -C "$late_repo" -c user.email=t@example.com -c user.name=t commit -q -m change
+l1="$(git -C "$late_repo" rev-parse HEAD)"
+lmarks="$(new_tmpdir)/marks"
+run_jobs apply "$late_repo" "$l0" "$l1" "$lmarks"
+read -r c _ p n < "$lmarks/../drains/com.example.queue@drain"
+printf '%s %s %s %s\n' "$c" "$(( $(date +%s) - 100 ))" "$p" "$n" > "$lmarks/../drains/com.example.queue@drain"
+DRAIN_PID=7777 run_jobs apply "$late_repo" "$l0" "$l1" "$lmarks"
+assert_eq "com.example.queue: left: restarted for this commit already" "$JOBS_OUT" "drain direct, late proof: the drain closed"
+PIERLESS_PROOF_POLL=0.1 run_jobs prove "$late_repo" "$l1" "$lmarks" "$lmarks/../proof.json"
+assert_eq "com.example.queue: proven $l1
+1 job(s): 1 proven, 0 running (no commit proof), 0 draining, 0 not proven" "$JOBS_OUT" "drain direct, late proof: proven within proof.seconds of the close, not failed"
 dfail="$(new_tmpdir)/marks"
 DRAIN_FAIL="kill" run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
 assert_exit 1 "$JOBS_EXIT" "drain direct, signal fails: exits 1"
@@ -806,12 +885,12 @@ assert_exit 1 "$JOBS_EXIT" "drain direct, start fails: exits 1"
 assert_contains "$JOBS_OUT" "com.example.queue: failed: launchctl kickstart: Could not start service" "drain direct, start fails: names the error"
 assert_empty "$(ls "$dfail")" "drain direct, start fails: no marker"
 run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
-read -r c _ p n < "$dfail/com.example.queue@drain"
-printf '%s %s %s %s\n' "$c" 1000 "$p" "$n" > "$dfail/com.example.queue@drain"
+read -r c _ p n < "$dfail/../drains/com.example.queue@drain"
+printf '%s %s %s %s\n' "$c" 1000 "$p" "$n" > "$dfail/../drains/com.example.queue@drain"
 DRAIN_FAIL=kickstart-k run_jobs apply "$drain_repo" "$d0" "$d1" "$dfail"
 assert_exit 1 "$JOBS_EXIT" "drain direct, forced end fails: exits 1"
 assert_contains "$JOBS_OUT" "com.example.queue: failed: launchctl kickstart -k: Could not kickstart service" "drain direct, forced end fails: names the error"
-assert_eq "0" "$([ -e "$dfail/com.example.queue@drain" ] && echo 0 || echo 1)" "drain direct, forced end fails: the record stays, so the next deploy tries again"
+assert_eq "0" "$([ -e "$dfail/../drains/com.example.queue@drain" ] && echo 0 || echo 1)" "drain direct, forced end fails: the record stays, so the next deploy tries again"
 blocked_drain="$(new_tmpdir)/file"
 : > "$blocked_drain"
 run_jobs apply "$drain_repo" "$d0" "$d1" "$blocked_drain/marks"

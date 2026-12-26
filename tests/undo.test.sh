@@ -239,4 +239,92 @@ deploy_undo PIERLESS_INSTALL='broken=touch "$(git rev-parse --git-dir)/index.loc
 refused "reset fails" "git reset to $GOOD failed"
 rm -f "$HOST/.git/index.lock"
 
+# --- a drain job blamed on the commit it drained for -------------------------
+# Two jobs: com.example.web (restart, on web/, proven by the checkout's
+# commit unless web/broken is there) and com.example.queue (drain, on
+# queue/, proven by a file outside the checkout). The fake launchctl runs
+# queue under the pid in QUEUE_PID.
+stub_bin launchctl 'echo "launchctl $*" >> "$LAUNCHCTL_CALLS_LOG"
+case "$*" in "print gui/"*/com.example.queue) printf "%s\n" "state = running" "pid = $QUEUE_PID" ;; esac
+exit 0'
+export QUEUE_PID=4242
+
+# drain_fixture — a fresh fixture with the two jobs; BEFORE is its first
+# commit, the last good one. Then DEV pushes C2, which changes only
+# queue/: queue gets its signal, and its drain is open.
+drain_fixture() {
+  new_fixture
+  UNDO_STATE="$(new_tmpdir)/state"
+  QUEUE_PROOF="$(new_tmpdir)/queue.commit"
+  QUEUE_PID=4242
+  (
+    cd "$DEV" || exit 1
+    mkdir -p .pierless web queue
+    printf '{"undo": true, "jobs": [%s, %s]}\n' \
+      '{"label": "com.example.web", "paths": ["web"], "mode": "restart", "proof": {"command": "test -f web/broken || git rev-parse HEAD", "seconds": 1}}' \
+      "{\"label\": \"com.example.queue\", \"paths\": [\"queue\"], \"mode\": \"drain\", \"drain\": {\"signal\": \"USR2\", \"seconds\": 600}, \"proof\": {\"file\": \"$QUEUE_PROOF\", \"seconds\": 1}}" \
+      > .pierless/jobs.json
+    echo one > web/app.sh
+    echo one > queue/consumer.sh
+    git add -A
+    git commit -q -m "job file"
+    git push -q origin main
+  )
+  deploy_undo
+  BEFORE="$(git -C "$DEV" rev-parse HEAD)"
+  (
+    cd "$DEV" || exit 1
+    echo two >> queue/consumer.sh
+    git commit -q -am "change the queue"
+    git push -q origin main
+  )
+  C2="$(git -C "$DEV" rev-parse HEAD)"
+  deploy_undo
+}
+
+# push_web [FILE] — DEV pushes C3, which changes only web/ (adds web/FILE).
+push_web() {
+  (
+    cd "$DEV" || exit 1
+    echo three > "web/${1:-app.sh}"
+    git add web
+    git commit -q -m "change the web job"
+    git push -q origin main
+  )
+  C3="$(git -C "$DEV" rev-parse HEAD)"
+}
+
+# The queue comes back under a new pid on the old commit: the drain closes
+# on C3, which changes only the healthy web job. C2 is blamed and undone.
+drain_fixture
+assert_exit 0 "$DEPLOY_EXIT" "drain blamed: the deploy of C2 exits 0"
+assert_contains "$DEPLOY_LOG" "proof: com.example.queue: draining" "drain blamed: queue drains for C2"
+assert_eq "$BEFORE" "$(cat "$UNDO_STATE/last-good-sha")" "drain blamed: the last good commit stays before C2 while queue drains for it"
+echo "$BEFORE" > "$QUEUE_PROOF"
+QUEUE_PID=5151
+push_web
+deploy_undo
+assert_exit 2 "$DEPLOY_EXIT" "drain blamed: the deploy of C3 fails"
+assert_contains "$DEPLOY_LOG" "proof: com.example.queue: not proven: $BEFORE, expected $C3; drained for $C2" "drain blamed: the proof line names the commit the drain was for"
+assert_contains "$DEPLOY_LOG" "UNDO: $C2 failed its proof, when its drain closed on $C3; not proven: com.example.queue" "drain blamed: the block blames C2, not C3"
+assert_eq "$BEFORE" "$(host_head)" "drain blamed: the checkout is on the commit before C2"
+assert_contains "$DEPLOY_LOG" "UNDO: revert it in the repository: git revert --no-edit $BEFORE..$C2" "drain blamed: the revert line names C2"
+assert_not_contains "$DEPLOY_LOG" "..$C3" "drain blamed: no revert line names C3"
+assert_eq "EXIT 2: $C2 undone (not proven: com.example.queue); the checkout is on $BEFORE; revert it: git revert --no-edit $BEFORE..$C2" "$(last_line)" "drain blamed: the last line names C2"
+assert_true "$([ ! -e "$UNDO_STATE/held" ]; echo $?)" "drain blamed: C3 is not held"
+assert_not_contains "$DEPLOY_LOG" "UNDO: held:" "drain blamed: no held line"
+
+# The queue comes back proven on C2, and C3 breaks the web job: the last good
+# commit moves to C2, and the undo goes back to C2, not before it.
+drain_fixture
+echo "$C2" > "$QUEUE_PROOF"
+QUEUE_PID=5151
+push_web broken
+deploy_undo
+assert_contains "$DEPLOY_LOG" "proof: com.example.queue: proven $C2; drained for $C2" "drain proven: queue is proven on C2"
+assert_eq "$C2" "$(cat "$UNDO_STATE/last-good-sha")" "drain proven: the last good commit moves to C2"
+assert_contains "$DEPLOY_LOG" "UNDO: $C3 failed its proof; not proven: com.example.web" "drain proven: the block blames C3"
+assert_eq "$C2" "$(host_head)" "drain proven: the checkout is on C2"
+assert_eq "$C3 $C2" "$(cat "$UNDO_STATE/held")" "drain proven: C3 is held"
+
 test_summary_and_exit

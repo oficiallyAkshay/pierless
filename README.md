@@ -29,6 +29,7 @@ pierless turns a GitHub self-hosted runner into a deploy-only agent for one Mac:
 - 🚀 **Deploys in seconds.** Merge to main, and your Mac is running it before you have switched tabs.
 - 🖥️ **Built for your Mac.** One box, registered once, kept on the workflow and branch you named.
 - 🩹 **Heals itself.** A stranded branch, or a deploy that stopped between the pull and its hooks, is put right on the next run, no page needed. A daemon is reloaded only when its definition file changed; one that was switched off by hand stays off.
+- 🔁 **Restarts only what changed, and proves it.** A job file names which launchd job runs which code: a merge restarts or drains only those jobs, checks each one runs the new commit, and can undo to the last good commit ([guide](docs/jobs.md); tested by `tests/apply.test.sh`).
 - 🔒 **Nothing listens.** No inbound port, no tunnel, no secret to rotate.
 - ✅ **Claims are proven.** Inbound ports, secrets to rotate and runtime tools are checked by a test on every run, not typed by hand.
 
@@ -47,7 +48,7 @@ Look elsewhere when:
 - You deploy containers across a fleet of servers: [basecamp/kamal](https://github.com/basecamp/kamal) fits that shape.
 - You want the runner and the gate built for you, with nothing to script: pierless is the script.
 
-Install it by cloning this repo onto the Mac and running its install command, which registers the runner and puts the gate outside every checkout so no branch can edit it. Run `bin/pierless dry-run` first to preview the install: it changes nothing and prints each step. Add `oficiallyAkshay/pierless@f7a833fac005506dcebf211276cefb236165503c # v1.0.8` to your own deploy workflow next; every option is documented in `action.yml`, and `examples/deploy.yml` shows the common ones. The full commit pins the code your Mac runs, so a moved tag changes nothing. Turn on Dependabot for GitHub Actions in your own repository (a `github-actions` entry in `.github/dependabot.yml`), and each new pierless release reaches you as a pull request to review.
+Install it by cloning this repo onto the Mac and running its install command, which registers the runner and puts the gate outside every checkout so no branch can edit it. Run `bin/pierless dry-run` first to preview the install: it changes nothing and prints each step. Add `oficiallyAkshay/pierless@1fd2a870ba64595622cd34d84bf21212299d9e52 # v1.0.12` to your own deploy workflow next; every option is documented in `action.yml`, and `examples/deploy.yml` shows the common ones. The full commit pins the code your Mac runs, so a moved tag changes nothing. Turn on Dependabot for GitHub Actions in your own repository (a `github-actions` entry in `.github/dependabot.yml`), and each new pierless release reaches you as a pull request to review.
 
 ## How it compares
 
@@ -58,6 +59,7 @@ Install it by cloning this repo onto the Mac and running its install command, wh
 | Container runtime | None | Docker | None |
 | Inbound port | None | SSH | None |
 | Self-heal | ✅ | ❌ | ❌ |
+| Restarts only the jobs a merge changed ([test](tests/apply.test.sh)) | ✅ | ❌ | ❌ |
 
 ## Security and limits
 
