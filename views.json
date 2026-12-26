@@ -1,0 +1,18 @@
+{
+  "badge": "1 (7d) \u2022 17 (all-time)",
+  "last7": 1,
+  "last7_short": "1",
+  "metric": "views",
+  "repo": "oficiallyAkshay/pierless",
+  "schema": 1,
+  "since": "2026-09-06",
+  "total": 17,
+  "total_short": "17",
+  "updated": "2026-12-26",
+  "window": {
+    "count": 3,
+    "days": 14,
+    "uniques": 3
+  },
+  "window_short": "3"
+}
