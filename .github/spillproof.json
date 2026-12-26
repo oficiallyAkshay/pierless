@@ -1,0 +1,8 @@
+{
+  "pathAllow": [
+    {"glob": ".editorconfig", "rules": ["disallowed-file"], "reason": "editor settings the contributor hooks read"},
+    {"glob": ".pre-commit-config.yaml", "rules": ["disallowed-file"], "reason": "the one list of hooks that make hooks and CI both run"},
+    {"glob": ".github/.markdownlint.jsonc", "rules": ["disallowed-file"], "reason": "markdown lint rules the pre-commit hook reads"},
+    {"glob": "templates/launchd.plist.tmpl", "rules": ["disallowed-file"], "reason": "the service template the installer fills in and the plist test reads"}
+  ]
+}

@@ -207,7 +207,7 @@ jobs:
           cp coverage.json "$work/new"
           cd "$work"
           git init -q -b coverage
-          git config user.email "actions@github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           # This branch exists only for the coverage badge — no other job
           # or workflow writes here, unlike the clone/view ledger branch
