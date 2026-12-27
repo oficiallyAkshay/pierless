@@ -14,3 +14,25 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  # The tools the repo-checks workflow runs. Each is pinned to an exact
+  # version in a file Dependabot reads, so a new release arrives as a pull
+  # request that repo-checks itself has to pass.
+  - package-ecosystem: "pip"
+    directory: "/.github/repo-checks"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "npm"
+    directory: "/.github/repo-checks"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "docker"
+    directory: "/.github/repo-checks/osv-scanner"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7

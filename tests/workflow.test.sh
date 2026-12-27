@@ -89,26 +89,63 @@ else
   pass "workflow: the coverage job runs on every event"
 fi
 
-# Spillproof screens the new commits of every pull request inside the
-# `checks` job: one step there, pinned to a full commit id, and no job,
-# workflow or schedule of its own for a leak scan.
-checks_block="$(job_block checks)"
-spill_uses="$(grep -E '^[[:space:]]+uses: oficiallyAkshay/spillproof@' <<<"$checks_block" || true)"
-if grep -qE '@[0-9a-f]{40}( |$)' <<<"$spill_uses"; then
-  pass "workflow: the checks job runs Spillproof, pinned to a full commit id"
+# repo-checks.yml runs every repository check on each pull request, with no
+# path filter, in one job named `repo-checks`. Each tool is one step named
+# exactly after it, every step runs after an earlier failure, the token only
+# reads, and no tool runs a second time in another workflow.
+RC_FILE="$REPO_ROOT/.github/workflows/repo-checks.yml"
+require_script "$RC_FILE"
+rc_text="$(cat "$RC_FILE")"
+assert_contains "$rc_text" "  repo-checks:" "repo-checks: the job is named repo-checks"
+if grep -qE '^    (paths|paths-ignore):|^      (paths|paths-ignore):' "$RC_FILE"; then
+  fail "repo-checks: no path filter"
 else
-  fail "workflow: the checks job runs Spillproof, pinned to a full commit id (found [$spill_uses])"
+  pass "repo-checks: no path filter"
 fi
-assert_eq "1" "$(grep -c 'oficiallyAkshay/spillproof@' "$CI_FILE")" "workflow: Spillproof appears once in ci.yml"
-if grep -qE 'spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0\.3\.1$' <<<"$spill_uses"; then
-  pass "workflow: Spillproof is pinned to v0.3.1"
+assert_contains "$rc_text" "  pull_request:" "repo-checks: runs on pull_request"
+assert_contains "$rc_text" "      contents: read" "repo-checks: the job token only reads"
+if grep -q 'secrets\.' "$RC_FILE"; then
+  fail "repo-checks: no secret"
 else
-  fail "workflow: Spillproof is pinned to v0.3.1 (found [$spill_uses])"
+  pass "repo-checks: no secret"
 fi
-if grep -rlq 'spillproof' "$REPO_ROOT/.github/workflows" --exclude=ci.yml; then
-  fail "workflow: no other workflow runs a leak scan of its own"
-else
-  pass "workflow: no other workflow runs a leak scan of its own"
-fi
+for step in zizmor actionlint spillproof osv-scanner lychee lychee-outside jscpd shellcheck; do
+  block="$(awk -v n="      - name: $step" '$0 == n { on = 1; print; next } on && /^      - / { on = 0 } on { print }' "$RC_FILE")"
+  if [ -z "$block" ]; then
+    fail "repo-checks: a step named exactly '$step'"
+    continue
+  fi
+  pass "repo-checks: a step named exactly '$step'"
+  assert_contains "$block" "if: \${{ !cancelled() }}" "repo-checks: '$step' runs after an earlier failure"
+  case "$step" in
+    lychee-outside | jscpd) assert_contains "$block" "continue-on-error: true" "repo-checks: '$step' only warns" ;;
+    *)
+      if grep -q 'continue-on-error' <<<"$block"; then
+        fail "repo-checks: '$step' blocks"
+      else
+        pass "repo-checks: '$step' blocks"
+      fi
+      ;;
+  esac
+done
+assert_contains "$rc_text" "oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1" "repo-checks: Spillproof is pinned to v0.3.1"
+unpinned="$(grep -E '^[[:space:]]+- uses: |^[[:space:]]+uses: ' "$RC_FILE" | grep -vE '@[0-9a-f]{40} # v' || true)"
+assert_eq "" "$unpinned" "repo-checks: every action is pinned to a full commit id with its version"
+
+# No tool runs twice on a pull request: the four that moved are gone from
+# ci.yml, and no other workflow runs any of the seven.
+for tool in actionlint spillproof; do
+  hits="$(grep -vE '^[[:space:]]*#' "$CI_FILE" | grep -ci "$tool" || true)"
+  assert_eq "0" "$hits" "workflow: ci.yml no longer runs $tool"
+done
+assert_contains "$(grep 'SKIP:' "$CI_FILE")" "shellcheck,zizmor" "workflow: ci.yml's hooks skip the shellcheck and zizmor repo-checks runs"
+for other in "$REPO_ROOT"/.github/workflows/*.yml; do
+  case "$other" in */repo-checks.yml | */ci.yml) continue ;; esac
+  if grep -vE '^[[:space:]]*#' "$other" | grep -qiE 'spillproof|actionlint|zizmor|osv-scanner|lychee|jscpd|shellcheck'; then
+    fail "workflow: $(basename "$other") runs a repo-checks tool"
+  else
+    pass "workflow: $(basename "$other") runs no repo-checks tool"
+  fi
+done
 
 test_summary_and_exit

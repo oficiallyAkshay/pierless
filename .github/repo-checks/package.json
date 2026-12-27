@@ -1,0 +1,8 @@
+{
+  "name": "pierless-repo-checks",
+  "private": true,
+  "description": "Pins the jscpd version the repo-checks workflow runs, so Dependabot can raise it.",
+  "devDependencies": {
+    "jscpd": "5.4.4"
+  }
+}

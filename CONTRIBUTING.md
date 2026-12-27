@@ -20,7 +20,8 @@ Every check runs in parallel on each PR; a typical run finishes in under two min
 
 | Check | Runs on | Blocks merge |
 | --- | --- | --- |
-| checks: the pre-commit hooks (shellcheck at `--severity=error`, markdown lint, zizmor over every workflow file), then pinact verifies every `uses:` is pinned, then gitleaks over the whole history, Spillproof over the commits the change adds (the general leak rules only) and actionlint over every workflow file | Linux | yes |
+| checks: the pre-commit hooks (markdown lint), then pinact verifies every `uses:` is pinned, then gitleaks over the whole history | Linux | yes |
+| repo-checks (its own workflow, every pull request, no path filter): zizmor and actionlint over the workflow files, Spillproof over the commits the change adds (the general leak rules only), osv-scanner for a security hole the change adds against the base branch, lychee for a broken link between the repository's own files, shellcheck over every tracked shell script, and two warn-only steps: lychee-outside for links to other sites and jscpd for copied code | Linux | yes, once `repo-checks` is a required check of the main ruleset |
 | tests: gate, deploy script, installer dry-run, workflow shape; it also renders the launchd definition and lints it | macOS | yes |
 | coverage: the Linux run of the same suite under bash line tracing (a failing test fails it), total lines at 100 percent, changed lines at or above 90 percent on a pull request, badge published on main | Linux | yes |
 | readme: readmerlin over the README and every docs page; it runs the count-source commands in `readmerlin.json` too, so a stale badge fails the same way a broken link does | Linux | yes |
@@ -28,7 +29,7 @@ Every check runs in parallel on each PR; a typical run finishes in under two min
 
 The checks above feed the gate, which fails on any one of them that is red, skipped or cancelled. That is why the branch rule names one context and not the whole list: a check added later is covered the moment it is wired into the gate's `needs:`, and `tests/workflow.test.sh` fails if one is left out.
 
-The hooks in that first row are the ones your own commit runs, read from `.pre-commit-config.yaml`: there is no second list to keep in step. actionlint stays a CI-only step: ci.yml downloads one pinned, checksum-verified binary for it, which is cheaper than a Go build in every contributor's hook cache.
+The hooks in that first row are the ones your own commit runs, read from `.pre-commit-config.yaml`; CI skips the shellcheck and zizmor hooks there because `repo-checks` runs them, so no tool runs twice on a pull request. Every `repo-checks` tool is pinned to an exact version in `.github/repo-checks` (a requirements file, a package file and an image file), each in an ecosystem Dependabot raises. A blocking tool that is missing or crashes fails its step.
 
 The macOS leg is the only one that touches launchd, and only in dry-run. Nothing in CI registers a runner or talks to a real repo.
 
