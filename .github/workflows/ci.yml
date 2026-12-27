@@ -140,7 +140,7 @@ jobs:
             -e "s|@@LOG@@|/tmp/pierless-runner/runner.log|g" \
             -e "s|@@PATH@@|/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin|g" \
             -e "s|@@HOME@@|/tmp|g" \
-            templates/launchd.plist.tmpl > /tmp/rendered.plist
+            templates/launchd.plist.txt > /tmp/rendered.plist
           plutil -lint /tmp/rendered.plist
 
   coverage:

@@ -1,0 +1,9 @@
+{
+  "default": true,
+  "MD013": false,
+  "MD012": false,
+  "MD041": false,
+  "MD033": {
+    "allowed_elements": ["p", "img", "h1", "b", "a", "table", "tr", "th", "td"]
+  }
+}

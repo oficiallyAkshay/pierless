@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/plist.test.sh — templates/launchd.plist.tmpl: every placeholder
+# tests/plist.test.sh — templates/launchd.plist.txt: every placeholder
 # replaced, the required keys present, and (macOS only) plutil -lint clean.
 
 set -o pipefail
@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib.sh"
 
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
-TEMPLATE="$REPO_ROOT/templates/launchd.plist.tmpl"
+TEMPLATE="$REPO_ROOT/templates/launchd.plist.txt"
 require_script "$TEMPLATE"
 
 dir="$(new_tmpdir)"
