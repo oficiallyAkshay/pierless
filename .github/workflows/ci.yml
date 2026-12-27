@@ -1,9 +1,10 @@
 # .github/workflows/ci.yml — four jobs in parallel behind one gate; see
 # CONTRIBUTING.md's "What CI runs" table. `checks` runs the pre-commit
 # hooks a contributor's commit runs, from the same .pre-commit-config.yaml
-# (shellcheck, markdown lint, zizmor), then verifies every `uses:` is
-# pinned, then gitleaks over the whole history, then Spillproof over the
-# new commits, then actionlint. `tests`
+# (markdown lint; shellcheck and zizmor run in repo-checks.yml), then
+# verifies every `uses:` is pinned, then gitleaks over the whole history.
+# repo-checks.yml carries zizmor, actionlint, Spillproof, osv-scanner,
+# lychee, jscpd and shellcheck, in a `repo-checks` job of its own. `tests`
 # runs the suite on macOS and lints the rendered launchd plist.
 # `coverage` is the Linux run of the same suite, traced, and pushes the
 # badge on a merge to main. `readme` runs readmerlin over the README and
@@ -30,8 +31,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  ACTIONLINT_VERSION: "1.7.12"
-  ACTIONLINT_SHA256_LINUX_AMD64: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
   # The same gitleaks release the pre-commit hook pins.
   GITLEAKS_VERSION: "8.30.1"
   GITLEAKS_SHA256_LINUX_X64: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
@@ -57,9 +56,11 @@ jobs:
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
       - name: The hooks a contributor's commit runs
         env:
-          # That hook reads the staged diff, and nothing is staged in a
-          # checkout — the history is scanned separately.
-          SKIP: gitleaks
+          # gitleaks reads the staged diff, and nothing is staged in a
+          # checkout — the history is scanned separately. shellcheck and
+          # zizmor run in repo-checks.yml, so no tool runs twice on a pull
+          # request.
+          SKIP: gitleaks,shellcheck,zizmor
         # pipx ships on the runner image, so pre-commit needs no setup
         # action; its version is pinned above like every other tool.
         run: pipx run --spec "pre-commit==${PRE_COMMIT_VERSION}" pre-commit run --all-files --show-diff-on-failure
@@ -84,28 +85,6 @@ jobs:
           chmod +x gitleaks
       - name: No secret anywhere in the history
         run: ./gitleaks git --no-banner --redact .
-      # Spillproof screens only the commits this pull request or push adds,
-      # by its general rules, with no private list, hash or secret. It runs
-      # here, in the job the gate already needs, so it adds no job.
-      - name: Spillproof screens the new commits
-        uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
-      - name: Download pinned actionlint
-        run: |
-          set -euo pipefail
-          asset="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${asset}"
-          curl -fsSL -o "${asset}" "${url}"
-          echo "${ACTIONLINT_SHA256_LINUX_AMD64}  ${asset}" | sha256sum -c -
-          tar -xzf "${asset}" actionlint
-          chmod +x actionlint
-      - name: actionlint every workflow file
-        run: |
-          set -euo pipefail
-          # action.yml is a composite-action definition, not a workflow
-          # file — actionlint has no standalone schema for it and
-          # misparses it as a malformed workflow if handed the path
-          # directly. See Makefile's lint target for the same note.
-          ./actionlint .github/workflows/*.yml
 
   # macOS only: the coverage job below runs the same suite on Linux, and
   # a failing test fails it, so a second Linux run would only spend
