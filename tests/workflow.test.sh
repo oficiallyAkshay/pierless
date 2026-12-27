@@ -100,10 +100,10 @@ else
   fail "workflow: the checks job runs Spillproof, pinned to a full commit id (found [$spill_uses])"
 fi
 assert_eq "1" "$(grep -c 'oficiallyAkshay/spillproof@' "$CI_FILE")" "workflow: Spillproof appears once in ci.yml"
-if grep -qE 'spillproof@45c1587657a5159385b83ae00f3cd6a7935d15f9 # v0\.3\.0$' <<<"$spill_uses"; then
-  pass "workflow: Spillproof is pinned to v0.3.0"
+if grep -qE 'spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0\.3\.1$' <<<"$spill_uses"; then
+  pass "workflow: Spillproof is pinned to v0.3.1"
 else
-  fail "workflow: Spillproof is pinned to v0.3.0 (found [$spill_uses])"
+  fail "workflow: Spillproof is pinned to v0.3.1 (found [$spill_uses])"
 fi
 if grep -rlq 'spillproof' "$REPO_ROOT/.github/workflows" --exclude=ci.yml; then
   fail "workflow: no other workflow runs a leak scan of its own"

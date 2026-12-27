@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# tests/spillproof-files.test.sh — the files Spillproof's tree scan reads:
-# every dotfile or unknown file type is named, with a reason, in
-# .github/spillproof.json; no tool-state folder is committed; no workflow
-# holds a bare email address.
+# tests/spillproof-files.test.sh — the tree holds no file Spillproof refuses
+# (no dotfile or unknown file type), no per-repo Spillproof settings file,
+# no tool-state folder, and no workflow holds a bare email address.
 
 set -o pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,20 +10,16 @@ source "$HERE/lib.sh"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
-settings=".github/spillproof.json"
-for f in .editorconfig .pre-commit-config.yaml .github/.markdownlint.jsonc templates/launchd.plist.tmpl; do
-  if grep -q "\"glob\": \"$f\"" "$settings" 2>/dev/null; then
-    pass "spillproof settings name $f"
-  else
-    fail "spillproof settings do not name $f"
-  fi
-done
-
-if grep -q '"reason": "[^"]\{9,\}' "$settings" 2>/dev/null; then
-  pass "spillproof settings give a reason"
+# No per-repo exception: Spillproof's tree scan finds nothing, because no
+# dotfile, unknown file type or settings file is committed.
+if [ -e .github/spillproof.json ]; then
+  fail "a per-repo Spillproof settings file is committed"
 else
-  fail "spillproof settings give no reason"
+  pass "no per-repo Spillproof settings file"
 fi
+for f in .editorconfig .github/.markdownlint.jsonc templates/launchd.plist.tmpl; do
+  if [ -e "$f" ]; then fail "$f is a file Spillproof's tree scan refuses"; else pass "no $f"; fi
+done
 
 if [ -e .ossemble ]; then
   fail "a .ossemble tool-state folder is committed"

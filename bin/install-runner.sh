@@ -92,7 +92,7 @@ INSTALLED_PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GATE_SCRIPT="${SCRIPT_DIR}/job-started-gate.sh"
-TEMPLATE="${SCRIPT_DIR}/../templates/launchd.plist.tmpl"
+TEMPLATE="${SCRIPT_DIR}/../templates/launchd.plist.txt"
 
 usage() {
   cat <<'USAGE'
