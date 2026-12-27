@@ -88,7 +88,7 @@ jobs:
       # by its general rules, with no private list, hash or secret. It runs
       # here, in the job the gate already needs, so it adds no job.
       - name: Spillproof screens the new commits
-        uses: oficiallyAkshay/spillproof@45c1587657a5159385b83ae00f3cd6a7935d15f9 # v0.3.0
+        uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
       - name: Download pinned actionlint
         run: |
           set -euo pipefail
