@@ -128,7 +128,9 @@ for step in zizmor actionlint spillproof osv-scanner lychee lychee-outside jscpd
       ;;
   esac
 done
-assert_contains "$rc_text" "oficiallyAkshay/spillproof@ab70fbb6ce53da212970f7d22e8e0d5318c9770c # v0.3.3" "repo-checks: Spillproof is pinned to v0.3.3"
+# The version itself moves with each Spillproof release, so only the shape of the pin is fixed here.
+pinned="$(grep -cE 'uses: oficiallyAkshay/spillproof@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$' "$RC_FILE" || true)"
+assert_eq "1" "$pinned" "repo-checks: Spillproof is pinned to a full commit id with its version"
 unpinned="$(grep -E '^[[:space:]]+- uses: |^[[:space:]]+uses: ' "$RC_FILE" | grep -vE '@[0-9a-f]{40} # v' || true)"
 assert_eq "" "$unpinned" "repo-checks: every action is pinned to a full commit id with its version"
 
