@@ -55,7 +55,7 @@ jobs:
       # rules only. It takes no private list, hash or secret.
       - name: spillproof
         if: ${{ !cancelled() }}
-        uses: oficiallyAkshay/spillproof@b34136d58f3662c257d4f4cd07111aac1a0ac203 # v0.3.20
+        uses: oficiallyAkshay/spillproof@d655c25e8167503553a35fdf3ee1298374ff7a01 # v0.3.21
 
       # Blocks only a hole the head has and the base does not: both trees
       # are scanned and the advisories compared by package, version and id.
